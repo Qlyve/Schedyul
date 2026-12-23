@@ -8,6 +8,10 @@ coverage/
 # Private University Course Data (NEVER COMMIT)
 data/private/
 private-data/
+.browser_session/
+scripts/extractor.config.json
+scripts/__pycache__/
+*.pyc
 *.raw.json
 *.private.json
 *.schedyul.json
