@@ -72,6 +72,9 @@ export function hydrateRuleSet(rawRules?: Partial<RuleSet> | null): RuleSet {
     courseDayAffinityRules: Array.isArray(sanitized.courseDayAffinityRules)
       ? structuredClone(sanitized.courseDayAffinityRules)
       : base.courseDayAffinityRules,
+    priorityRules: Array.isArray(sanitized.priorityRules)
+      ? structuredClone(sanitized.priorityRules)
+      : base.priorityRules,
     weights: {
       ...DEFAULT_OPTIMIZATION_WEIGHTS,
       ...(isPlainObject(sanitized.weights) ? sanitized.weights : {}),
