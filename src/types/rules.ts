@@ -26,6 +26,31 @@ export interface CourseDayAffinityRule {
   enabled: boolean;
 }
 
+export type PriorityTargetMode = 'BUNDLE' | 'TIME_SLOT';
+export type PriorityComponentScope = 'ALL' | 'LEC' | 'LAB';
+
+/**
+ * Ordered hierarchical preference (index 0 = Priority #1 highest).
+ * Soft-ranked lexicographically so higher priorities dominate lower ones
+ * without failing with 0 results if two dreams conflict.
+ */
+export interface SlotPriorityRule {
+  id: string;
+  courseCode: string;
+  mode: PriorityTargetMode;
+  /** Exact preferred bundleId when mode === 'BUNDLE' (specific LEC + LAB combo). */
+  preferredBundleId?: string;
+  /** Target slot component(s) when mode === 'TIME_SLOT'. */
+  componentScope?: PriorityComponentScope;
+  /** Preferred day(s) when mode === 'TIME_SLOT'; empty means any day. */
+  preferredDays?: DayOfWeek[];
+  /** Preferred start bound (minutes from midnight) when mode === 'TIME_SLOT'. */
+  startMinutes?: number | null;
+  /** Preferred end bound (minutes from midnight) when mode === 'TIME_SLOT'. */
+  endMinutes?: number | null;
+  enabled: boolean;
+}
+
 export interface OptimizationWeights {
   minimizeGaps: number;
   compactDays: number;
@@ -80,6 +105,9 @@ export interface RuleSet {
   coursePairRules: CoursePairRule[];
   courseDayAffinityRules: CourseDayAffinityRule[];
 
+  // --- Ranked Course & Time-Slot Priorities (Index 0 = Highest Priority #1) ---
+  priorityRules: SlotPriorityRule[];
+
   // --- Soft Ranking Preferences ---
   weights: OptimizationWeights;
 }
@@ -123,5 +151,6 @@ export const DEFAULT_RULE_SET: RuleSet = {
   excludedInstructors: [],
   coursePairRules: [],
   courseDayAffinityRules: [],
+  priorityRules: [],
   weights: { ...DEFAULT_OPTIMIZATION_WEIGHTS },
 };
