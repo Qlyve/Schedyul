@@ -269,4 +269,59 @@ describe('Schedyul App UI integration', () => {
     ) as HTMLTextAreaElement;
     expect(watchlistTextarea.value).toBe('CS 101, PE 12');
   });
+
+  it('supports collapsible Courses/Rules sidebars, wide SectionInspectorDrawer with parent lecture grouping, exports toolbar, and Extraction Guide modal', async () => {
+    renderTestApp();
+
+    fireEvent.click(screen.getByRole('button', { name: /Load Sample Catalog/i }));
+
+    // Collapsible Courses & Rules sidebars
+    expect(screen.getByRole('region', { name: 'Course Selector' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Scheduling Rules' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse rules sidebar' }));
+    expect(screen.queryByRole('region', { name: 'Scheduling Rules' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle rules sidebar' }));
+    expect(screen.getByRole('region', { name: 'Scheduling Rules' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse courses sidebar' }));
+    expect(screen.queryByRole('region', { name: 'Course Selector' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle courses sidebar' }));
+    expect(screen.getByRole('region', { name: 'Course Selector' })).toBeTruthy();
+
+    // Open SectionInspectorDrawer for linked course CS 101 and verify Parent Lecture grouping
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Configure CS 101 sections and activities' }),
+    );
+    const inspector = screen.getByRole('dialog', {
+      name: 'Section Inspector for CS 101',
+    });
+    expect(within(inspector).getByText('PARENT LEC')).toBeTruthy();
+    expect(within(inspector).getByText('Lecture G')).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Close section inspector' }));
+    expect(
+      screen.queryByRole('dialog', { name: 'Section Inspector for CS 101' }),
+    ).toBeNull();
+
+    // Generate schedule and verify Export toolbar (.ics, PNG, Copy Codes)
+    fireEvent.click(screen.getByRole('button', { name: /Generate Schedules/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Copy Codes/i })).toBeTruthy();
+    });
+    expect(screen.getByRole('button', { name: /\.ics/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /PNG/i })).toBeTruthy();
+
+    // Open Extraction Guide modal and confirm generic template snippet renders
+    fireEvent.click(screen.getByRole('button', { name: /Extract Guide/i }));
+    const extractDialog = screen.getByRole('dialog', {
+      name: 'Course Extraction Assistant',
+    });
+    expect(within(extractDialog).getByText(/Polite Batch Exporter/i)).toBeTruthy();
+    fireEvent.click(
+      within(extractDialog).getByRole('button', { name: 'Close extraction guide' }),
+    );
+    expect(
+      screen.queryByRole('dialog', { name: 'Course Extraction Assistant' }),
+    ).toBeNull();
+  });
 });
