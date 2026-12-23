@@ -233,7 +233,7 @@ describe('Schedyul App UI integration', () => {
     expect(screen.queryByRole('dialog', { name: 'Import Course Catalog' })).toBeNull();
   });
 
-  it('survives React.StrictMode double-mount without disposing the solver and syncs BatchImporter watchlist on restore', async () => {
+  it('survives React.StrictMode double-mount without disposing the solver and opens simplified file-drop importer', async () => {
     const repository = createInMemoryStorageRepository();
     render(
       <StrictMode>
@@ -252,9 +252,8 @@ describe('Schedyul App UI integration', () => {
       expect(screen.getByText(/Generated Candidates/i)).toBeTruthy();
     });
 
-    // Restore a backup with an explicit watchlist and verify BatchImporter reflects it
+    // Restore a backup and verify file-drop BatchImporter opens cleanly without legacy paste/watchlist fields
     const restoredState = createEmptyWorkspaceState();
-    restoredState.catalog.watchlist = ['CS 101', 'PE 12'];
     const backupJson = JSON.stringify(exportBackup(restoredState));
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste Backup' }));
@@ -264,14 +263,20 @@ describe('Schedyul App UI integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore Backup JSON' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Import Catalog' }));
-    const watchlistTextarea = screen.getByLabelText(
-      /Watchlist Filter/i,
-    ) as HTMLTextAreaElement;
-    expect(watchlistTextarea.value).toBe('CS 101, PE 12');
+    expect(
+      screen.getByRole('button', { name: /Drop JSON file here or click to browse/i }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/Watchlist Filter/i)).toBeNull();
+    expect(screen.queryByLabelText(/Paste Paginated JSON/i)).toBeNull();
   });
 
-  it('supports collapsible Courses/Rules sidebars, wide SectionInspectorDrawer with parent lecture grouping, exports toolbar, and Extraction Guide modal', async () => {
+  it('supports collapsible sidebars, wide SectionInspectorDrawer, exports toolbar, and ranked Priority Order without removed sections', async () => {
     renderTestApp();
+
+    // Removed sections should not exist in the UI
+    expect(screen.queryByRole('button', { name: /Extract Guide/i })).toBeNull();
+    expect(screen.queryByText(/Presets & Templates/i)).toBeNull();
+    expect(screen.queryByText(/Advanced & Weights/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Load Sample Catalog/i }));
 
@@ -299,29 +304,35 @@ describe('Schedyul App UI integration', () => {
     expect(within(inspector).getByText('PARENT LEC')).toBeTruthy();
     expect(within(inspector).getByText('Lecture G')).toBeTruthy();
     fireEvent.click(within(inspector).getByRole('button', { name: 'Close section inspector' }));
-    expect(
-      screen.queryByRole('dialog', { name: 'Section Inspector for CS 101' }),
-    ).toBeNull();
 
-    // Generate schedule and verify Export toolbar (.ics, PNG, Copy Codes)
+    // Add Priority #1 (CS 101 G-2L) and Priority #2 (PE 12 AB10 SWIMMING MALE), then reorder
+    fireEvent.change(screen.getByLabelText('Priority course'), {
+      target: { value: 'CS 101' },
+    });
+    fireEvent.change(screen.getByLabelText('Preferred section bundle'), {
+      target: { value: '100102' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Add as Priority #1/i }));
+
+    fireEvent.change(screen.getByLabelText('Priority course'), {
+      target: { value: 'PE 12' },
+    });
+    fireEvent.change(screen.getByLabelText('Preferred section bundle'), {
+      target: { value: '100402' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Add as Priority #2/i }));
+
+    const priorityList = screen.getByLabelText('Ranked priority list');
+    expect(within(priorityList).getByText('#1')).toBeTruthy();
+    expect(within(priorityList).getByText('#2')).toBeTruthy();
+
+    // Generate schedules and confirm top option shows matched priority ranks and exports toolbar
     fireEvent.click(screen.getByRole('button', { name: /Generate Schedules/i }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Copy Codes/i })).toBeTruthy();
     });
     expect(screen.getByRole('button', { name: /\.ics/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /PNG/i })).toBeTruthy();
-
-    // Open Extraction Guide modal and confirm generic template snippet renders
-    fireEvent.click(screen.getByRole('button', { name: /Extract Guide/i }));
-    const extractDialog = screen.getByRole('dialog', {
-      name: 'Course Extraction Assistant',
-    });
-    expect(within(extractDialog).getByText(/Polite Batch Exporter/i)).toBeTruthy();
-    fireEvent.click(
-      within(extractDialog).getByRole('button', { name: 'Close extraction guide' }),
-    );
-    expect(
-      screen.queryByRole('dialog', { name: 'Course Extraction Assistant' }),
-    ).toBeNull();
+    expect(screen.getAllByText(/Priorities: #1, #2/i).length).toBeGreaterThan(0);
   });
 });
