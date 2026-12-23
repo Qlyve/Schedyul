@@ -6,6 +6,7 @@ import {
   Calendar,
   Database,
   FileUp,
+  Filter,
   PanelLeftOpen,
   PanelRightOpen,
   Play,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BasketSectionExplorer,
   BatchImporter,
   countActiveRules,
   CourseSelector,
@@ -25,7 +27,7 @@ import {
   TimetableGrid,
 } from './components/index.ts';
 import { useWorkspace, type UseWorkspaceOptions } from './hooks/index.ts';
-import type { EnrollableBundle } from './types/index.ts';
+import type { EnrollableBundle, SlotPriorityRule } from './types/index.ts';
 
 export type AppProps = UseWorkspaceOptions;
 
@@ -34,6 +36,7 @@ export default function App(props: AppProps = {}) {
   const [isImporterOpen, setIsImporterOpen] = useState(false);
   const [isCoursesOpen, setIsCoursesOpen] = useState(true);
   const [isRulesOpen, setIsRulesOpen] = useState(true);
+  const [centerView, setCenterView] = useState<'timetable' | 'explorer'>('timetable');
   const [inspectingCourseCode, setInspectingCourseCode] = useState<string | null>(null);
   const [hoveredBundle, setHoveredBundle] = useState<EnrollableBundle | null>(null);
   const [isQuickDropDragging, setIsQuickDropDragging] = useState(false);
@@ -60,8 +63,42 @@ export default function App(props: AppProps = {}) {
   const hasEmptySolverResult =
     ws.solverOutput !== null && ws.solverOutput.schedules.length === 0;
 
+  const totalBasketSections = useMemo(
+    () => ws.selectedCourses.reduce((sum, c) => sum + c.bundles.length, 0),
+    [ws.selectedCourses],
+  );
+
   const handleGenerate = () => {
+    setCenterView('timetable');
     void ws.solveSchedules();
+  };
+
+  const handleAddBundlePriority = (courseCode: string, bundleId: string) => {
+    ws.updateRules((prev) => {
+      const existing = prev.priorityRules ?? [];
+      if (
+        existing.some(
+          (r) =>
+            r.enabled &&
+            r.mode === 'BUNDLE' &&
+            r.courseCode === courseCode &&
+            r.preferredBundleId === bundleId,
+        )
+      ) {
+        return prev;
+      }
+      const nextRule: SlotPriorityRule = {
+        id: `prio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        courseCode,
+        mode: 'BUNDLE',
+        preferredBundleId: bundleId,
+        enabled: true,
+      };
+      return {
+        ...prev,
+        priorityRules: [...existing, nextRule],
+      };
+    });
   };
 
   const handleQuickDrop = async (e: DragEvent<HTMLDivElement>) => {
@@ -304,36 +341,88 @@ export default function App(props: AppProps = {}) {
             </div>
           )}
 
-          <TimetableGrid
-            schedule={ws.activeSchedule}
-            coursesByCode={ws.workspace.catalog.courses}
-            activeLabel={activeLabel}
-            previewBundle={hoveredBundle}
-            onSwapEquivalentBundle={ws.swapEquivalentBundle}
-          />
+          {/* Center View Switcher: Timetable & Plans vs Browse Basket Sections */}
+          {ws.catalogCoursesList.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-1.5">
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCenterView('timetable')}
+                  aria-pressed={centerView === 'timetable'}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    centerView === 'timetable'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                  }`}
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  Timetable &amp; Plans
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCenterView('explorer')}
+                  aria-pressed={centerView === 'explorer'}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    centerView === 'explorer'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                  }`}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  Browse Basket Sections ({totalBasketSections})
+                </button>
+              </div>
+              <span className="hidden sm:inline text-[11px] text-slate-400 pr-2">
+                {centerView === 'explorer'
+                  ? 'Filter LAB/LEC by subject, day & time across your basket'
+                  : `${ws.selectedCourses.length} course(s) in basket`}
+              </span>
+            </div>
+          )}
 
-          <PlanDeck
-            solverOutput={ws.solverOutput}
-            selectedCandidate={ws.selectedCandidate}
-            savedPlans={ws.workspace.savedPlans}
-            activePlan={ws.activePlan}
-            planA={ws.planA}
-            activeSchedule={ws.activeSchedule}
-            panicSwapOutput={ws.panicSwapOutput}
-            isPanicSolving={ws.isPanicSolving}
-            onSelectCandidate={ws.selectCandidateSchedule}
-            onSavePlanSlot={ws.savePlanSlot}
-            onSetActivePlan={ws.setActivePlan}
-            onDeletePlan={ws.deletePlan}
-            onFindPanicSwaps={ws.findPanicSwaps}
-            onClearPanicSwaps={ws.clearPanicSwaps}
-            onApplyPanicReplacement={ws.applyPanicReplacement}
-            onApplyRelaxation={(ruleKey) => {
-              void ws.applyDiagnosticRelaxation(ruleKey);
-            }}
-            onExportBackupJson={ws.exportBackupJson}
-            onImportBackupJson={ws.importBackupJson}
-          />
+          {centerView === 'explorer' ? (
+            <BasketSectionExplorer
+              selectedCourses={ws.selectedCourses}
+              rules={ws.workspace.activeRules}
+              onLockBundle={ws.lockBundle}
+              onToggleExcludeBundle={ws.toggleExcludeBundle}
+              onAddBundlePriority={handleAddBundlePriority}
+              onInspectCourse={(code) => setInspectingCourseCode(code)}
+            />
+          ) : (
+            <>
+              <TimetableGrid
+                schedule={ws.activeSchedule}
+                coursesByCode={ws.workspace.catalog.courses}
+                activeLabel={activeLabel}
+                previewBundle={hoveredBundle}
+                onSwapEquivalentBundle={ws.swapEquivalentBundle}
+              />
+
+              <PlanDeck
+                solverOutput={ws.solverOutput}
+                selectedCandidate={ws.selectedCandidate}
+                savedPlans={ws.workspace.savedPlans}
+                activePlan={ws.activePlan}
+                planA={ws.planA}
+                activeSchedule={ws.activeSchedule}
+                panicSwapOutput={ws.panicSwapOutput}
+                isPanicSolving={ws.isPanicSolving}
+                onSelectCandidate={ws.selectCandidateSchedule}
+                onSavePlanSlot={ws.savePlanSlot}
+                onSetActivePlan={ws.setActivePlan}
+                onDeletePlan={ws.deletePlan}
+                onFindPanicSwaps={ws.findPanicSwaps}
+                onClearPanicSwaps={ws.clearPanicSwaps}
+                onApplyPanicReplacement={ws.applyPanicReplacement}
+                onApplyRelaxation={(ruleKey) => {
+                  void ws.applyDiagnosticRelaxation(ruleKey);
+                }}
+                onExportBackupJson={ws.exportBackupJson}
+                onImportBackupJson={ws.importBackupJson}
+              />
+            </>
+          )}
         </div>
 
         {/* Right Collapsible Rules Sidebar or Slim Icon Rail */}
@@ -387,6 +476,7 @@ export default function App(props: AppProps = {}) {
         onSetAllowedActivities={ws.setAllowedActivities}
         onLockBundle={ws.lockBundle}
         onToggleExcludeBundle={ws.toggleExcludeBundle}
+        onAddBundlePriority={handleAddBundlePriority}
         onHoverBundle={setHoveredBundle}
       />
 
