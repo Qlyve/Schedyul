@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,85 +13,11 @@ import type { ImportOptions, ImportReport } from '../types/index.ts';
 export interface BatchImporterProps {
   isOpen: boolean;
   onClose: () => void;
-  onImportJson: (jsonTexts: string[], options: ImportOptions) => ImportReport;
+  onImportJson: (jsonTexts: string[], options?: ImportOptions) => ImportReport;
   onLoadSampleCatalog: () => ImportReport;
   onClearCatalog: () => void;
   lastReport: ImportReport | null;
-  existingWatchlist: string[];
   courseCount: number;
-}
-
-/**
- * Splits a textarea that may contain either a single JSON payload or multiple
- * concatenated JSON objects (e.g. Page 1 + Page 2 pasted back-to-back).
- */
-function splitJsonPayloads(raw: string): string[] {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) {
-      // Check if it's an array of paginated wrappers [{ classes: ... }, ...]
-      const looksLikePageWrapperArray =
-        parsed.length > 0 &&
-        parsed.every(
-          (item) =>
-            item !== null &&
-            typeof item === 'object' &&
-            ('classes' in item || 'data' in item),
-        );
-      if (looksLikePageWrapperArray) {
-        return parsed.map((item) => JSON.stringify(item));
-      }
-    }
-    return [trimmed];
-  } catch {
-    // Fall through to balanced-brace splitting for multi-page paste
-  }
-
-  const chunks: string[] = [];
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let start = -1;
-
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\' && inString) {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-
-    if (ch === '{') {
-      if (depth === 0) start = i;
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0 && start >= 0) {
-        chunks.push(trimmed.slice(start, i + 1));
-        start = -1;
-      }
-    }
-  }
-
-  return chunks.length > 0 ? chunks : [trimmed];
-}
-
-function parseWatchlistInput(raw: string): string[] {
-  return raw
-    .split(/[\n,;]+/)
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
 }
 
 export function BatchImporter({
@@ -101,79 +27,53 @@ export function BatchImporter({
   onLoadSampleCatalog,
   onClearCatalog,
   lastReport,
-  existingWatchlist,
   courseCount,
 }: BatchImporterProps) {
-  const [jsonText, setJsonText] = useState('');
-  const [watchlistText, setWatchlistText] = useState(() => existingWatchlist.join(', '));
-  const [allowPrefixMatch, setAllowPrefixMatch] = useState(false);
-  const [includeInactive, setIncludeInactive] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [uploadedFileNames, setUploadedFileNames] = useState<string[]>([]);
-  const [uploadedPayloads, setUploadedPayloads] = useState<string[]>([]);
-
-  const serializedWatchlist = existingWatchlist.join(', ');
-  const prevIsOpenRef = useRef(isOpen);
-  const prevWatchlistRef = useRef(serializedWatchlist);
-
-  useEffect(() => {
-    const becameOpen = isOpen && !prevIsOpenRef.current;
-    const watchlistChanged = serializedWatchlist !== prevWatchlistRef.current;
-    prevIsOpenRef.current = isOpen;
-    prevWatchlistRef.current = serializedWatchlist;
-
-    if (becameOpen || watchlistChanged) {
-      setWatchlistText(serializedWatchlist);
-    }
-  }, [isOpen, serializedWatchlist]);
+  const [lastFileNames, setLastFileNames] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
-  const buildImportOptions = (): ImportOptions => {
-    const tokens = parseWatchlistInput(watchlistText);
-    return {
-      watchlist: tokens.length > 0 ? tokens : existingWatchlist.length > 0 ? [] : undefined,
-      allowPrefixMatch,
-      includeInactive,
-    };
-  };
-
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
+  const processFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setLocalError(null);
-
     try {
       const texts = await Promise.all(files.map((file) => file.text()));
-      setUploadedFileNames(files.map((f) => f.name));
-      setUploadedPayloads(texts);
+      onImportJson(texts, {});
+      setLastFileNames(files.map((f) => f.name));
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Could not read selected files.');
+      setLocalError(err instanceof Error ? err.message : 'Failed to import JSON file(s).');
     }
   };
 
-  const handleImportSubmit = () => {
-    setLocalError(null);
-    const pastedChunks = splitJsonPayloads(jsonText);
-    const allTexts = [...uploadedPayloads.flatMap(splitJsonPayloads), ...pastedChunks];
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    void processFiles(files);
+    e.target.value = '';
+  };
 
-    if (allTexts.length === 0) {
-      setLocalError('Paste JSON text or upload one or more .json files first.');
-      return;
-    }
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
 
-    try {
-      onImportJson(allTexts, buildImportOptions());
-      setJsonText('');
-      setUploadedPayloads([]);
-      setUploadedFileNames([]);
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Import failed.');
-    }
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    void processFiles(files);
   };
 
   const handleLoadSample = () => {
     setLocalError(null);
+    setLastFileNames([]);
     onLoadSampleCatalog();
   };
 
@@ -183,15 +83,20 @@ export function BatchImporter({
       role="dialog"
       aria-modal="true"
       aria-label="Import Course Catalog"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-800 bg-slate-900/95 px-6 py-4 backdrop-blur">
+      <div className="w-full max-w-xl rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <Database className="h-5 w-5 text-indigo-400" />
             <div>
-              <h2 className="text-base font-semibold">Batch Catalog Importer</h2>
+              <h2 className="text-base font-semibold">Import Course Catalog</h2>
               <p className="text-xs text-slate-400">
-                Paste paginated JSON responses or upload multiple .json snapshots locally.
+                Drop your compiled course <code>.json</code> file—everything stays offline in
+                your browser.
               </p>
             </div>
           </div>
@@ -205,117 +110,54 @@ export function BatchImporter({
           </button>
         </div>
 
+        {/* Body */}
         <div className="p-6 space-y-5">
-          {/* Quick Sample Loader Banner */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-indigo-200">
-                Try with Synthetic Sample Catalog
+          {/* Primary Drag & Drop Zone */}
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            aria-label="Drop JSON file here or click to browse"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            className={`cursor-pointer rounded-2xl border-2 border-dashed p-10 text-center transition-all space-y-3 ${
+              isDragging
+                ? 'border-indigo-400 bg-indigo-500/15 scale-[1.01]'
+                : 'border-slate-700 bg-slate-950/60 hover:border-indigo-500/60 hover:bg-slate-950'
+            }`}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-300">
+              <FileUp className="h-6 w-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-100">
+                {isDragging
+                  ? 'Release to import JSON file'
+                  : 'Drop your .json file here, or click to browse'}
               </p>
-              <p className="text-xs text-indigo-300/80">
-                Loads synthetic fixtures (CS 101, PHYS 10, LANG 10, PE 12, STAT 20, HIST 99)
-                — zero real institutional data.
+              <p className="text-xs text-slate-400">
+                Supports single compiled catalog files from{' '}
+                <code className="text-slate-300">extract_courses.py</code> or multiple raw
+                JSON pages.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleLoadSample}
-              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
-            >
-              <Sparkles className="h-4 w-4" />
-              Load Sample Catalog
-            </button>
-          </div>
-
-          {/* Multi-file JSON upload */}
-          <div className="space-y-2">
-            <label
-              htmlFor="catalog-json-files"
-              className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
-            >
-              Upload Paginated .json Files
-            </label>
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-3">
-              <FileUp className="h-4 w-4 text-slate-400 shrink-0" />
-              <input
-                id="catalog-json-files"
-                type="file"
-                multiple
-                accept=".json,application/json"
-                onChange={handleFileChange}
-                className="text-xs text-slate-300 file:mr-3 file:rounded-md file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-200 hover:file:bg-slate-700"
-              />
-              {uploadedFileNames.length > 0 && (
-                <span className="text-xs text-emerald-300">
-                  {uploadedFileNames.length} file(s) staged: {uploadedFileNames.join(', ')}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Multi-page JSON paste */}
-          <div className="space-y-2">
-            <label
-              htmlFor="catalog-json-paste"
-              className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
-            >
-              Paste Paginated JSON Payload(s)
-            </label>
-            <textarea
-              id="catalog-json-paste"
-              rows={6}
-              value={jsonText}
-              onChange={(e) => setJsonText(e.target.value)}
-              placeholder='{"classes":{"current_page":1,"data":[...]}}'
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+            <input
+              ref={fileInputRef}
+              id="catalog-json-files"
+              type="file"
+              aria-label="Upload course JSON file"
+              multiple
+              accept=".json,application/json"
+              onChange={handleFileChange}
+              className="sr-only"
             />
-          </div>
-
-          {/* Watchlist & Import Options */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="import-watchlist"
-                className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
-              >
-                Watchlist Filter (Optional)
-              </label>
-              <textarea
-                id="import-watchlist"
-                rows={2}
-                value={watchlistText}
-                onChange={(e) => setWatchlistText(e.target.value)}
-                placeholder="CS 101, PHYS 10, PE 12"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
-              />
-              <p className="text-[11px] text-slate-400">
-                Comma or newline separated course codes. Leave blank to import all active courses.
-              </p>
-            </div>
-
-            <div className="space-y-2.5 pt-1">
-              <span className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
-                Import Flags
-              </span>
-              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allowPrefixMatch}
-                  onChange={(e) => setAllowPrefixMatch(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-indigo-500"
-                />
-                <span>Allow prefix match on watchlist (e.g., CS matches CS 101)</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeInactive}
-                  onChange={(e) => setIncludeInactive(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-indigo-500"
-                />
-                <span>Include inactive / cancelled sections</span>
-              </label>
-            </div>
           </div>
 
           {localError && (
@@ -328,98 +170,70 @@ export function BatchImporter({
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
+          {/* Compact Import Summary */}
+          {lastReport && (
+            <div
+              aria-label="Import report summary"
+              className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Catalog Imported
+                </span>
+                {lastFileNames.length > 0 && (
+                  <span className="truncate text-[11px] font-normal text-emerald-200/80">
+                    {lastFileNames.join(', ')}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-300">
+                <strong className="text-emerald-300">{lastReport.importedCourses}</strong>{' '}
+                courses ·{' '}
+                <strong className="text-indigo-300">{lastReport.importedBundles}</strong>{' '}
+                sections
+                {lastReport.duplicatesMerged > 0
+                  ? ` · ${lastReport.duplicatesMerged} duplicates merged`
+                  : ''}
+                {lastReport.skippedInactive > 0
+                  ? ` · ${lastReport.skippedInactive} inactive skipped`
+                  : ''}
+              </p>
+            </div>
+          )}
+
+          {/* Secondary Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-800 pt-4">
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleLoadSample}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25 transition-colors"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Load Sample Catalog
+              </button>
+
               {courseCount > 0 && (
                 <button
                   type="button"
                   onClick={onClearCatalog}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-950/50 hover:border-rose-500/40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-950/50 hover:border-rose-500/40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Clear Catalog ({courseCount})
+                  Clear ({courseCount})
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
-              >
-                Done
-              </button>
-              <button
-                type="button"
-                onClick={handleImportSubmit}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
-              >
-                Merge &amp; Import JSON
-              </button>
-            </div>
-          </div>
 
-          {/* Import Report Summary */}
-          {lastReport && (
-            <div
-              aria-label="Import report summary"
-              className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4 space-y-3"
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg bg-slate-800 border border-slate-700 px-4 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                <CheckCircle2 className="h-4 w-4" />
-                <span>Last Import Report</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-center">
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-slate-100">
-                    {lastReport.pagesProcessed}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Pages</div>
-                </div>
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-emerald-300">
-                    {lastReport.importedCourses}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Courses</div>
-                </div>
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-indigo-300">
-                    {lastReport.importedBundles}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Sections</div>
-                </div>
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-slate-200">
-                    {lastReport.duplicatesMerged}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Merged Dups</div>
-                </div>
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-amber-300">
-                    {lastReport.skippedInactive}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Skipped Inactive</div>
-                </div>
-                <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2">
-                  <div className="text-base font-bold text-slate-300">
-                    {lastReport.skippedByWatchlist}
-                  </div>
-                  <div className="text-[11px] text-slate-400">Filtered Watchlist</div>
-                </div>
-              </div>
-              {lastReport.warnings.length > 0 && (
-                <div className="space-y-1 text-xs text-amber-300">
-                  <p className="font-medium">Warnings:</p>
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    {lastReport.warnings.map((w, idx) => (
-                      <li key={idx}>{w}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>
