@@ -6,6 +6,7 @@ import {
   Clock,
   Filter,
   Info,
+  ListOrdered,
   Lock,
   MapPin,
   RotateCcw,
@@ -29,6 +30,7 @@ export interface SectionInspectorDrawerProps {
   onSetAllowedActivities: (courseCode: string, activities: string[]) => void;
   onLockBundle: (courseCode: string, bundleId: string | null) => void;
   onToggleExcludeBundle: (bundleId: string) => void;
+  onAddBundlePriority?: (courseCode: string, bundleId: string) => void;
   onHoverBundle?: (bundle: EnrollableBundle | null) => void;
 }
 
@@ -63,6 +65,7 @@ export function SectionInspectorDrawer({
   onSetAllowedActivities,
   onLockBundle,
   onToggleExcludeBundle,
+  onAddBundlePriority,
   onHoverBundle,
 }: SectionInspectorDrawerProps) {
   const [sectionSearch, setSectionSearch] = useState('');
@@ -78,6 +81,17 @@ export function SectionInspectorDrawer({
 
   const lockedId = course ? (rules.lockedBundles[course.courseCode] ?? '') : '';
   const allowedActs = course ? (rules.allowedActivities[course.courseCode] ?? []) : [];
+
+  const priorityRankByBundleId = useMemo(() => {
+    const map = new Map<string, number>();
+    const enabled = (rules.priorityRules ?? []).filter((r) => r.enabled);
+    enabled.forEach((rule, idx) => {
+      if (rule.mode === 'BUNDLE' && rule.preferredBundleId && !map.has(rule.preferredBundleId)) {
+        map.set(rule.preferredBundleId, idx + 1);
+      }
+    });
+    return map;
+  }, [rules.priorityRules]);
 
   const filteredActivities = useMemo(() => {
     if (!course) return [];
@@ -625,8 +639,28 @@ export function SectionInspectorDrawer({
                             </div>
                           </div>
 
-                          {/* Pin & Exclude Controls */}
-                          <div className="flex items-center gap-2 pt-1.5 border-t border-slate-800/80">
+                          {/* Pin, +Priority & Exclude Controls */}
+                          <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80">
+                            {onAddBundlePriority && (() => {
+                              const prioRank = priorityRankByBundleId.get(bundle.bundleId);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={prioRank !== undefined}
+                                  onClick={() =>
+                                    onAddBundlePriority(course.courseCode, bundle.bundleId)
+                                  }
+                                  className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    prioRank !== undefined
+                                      ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200 cursor-default'
+                                      : 'border-indigo-500/40 bg-indigo-600/20 text-indigo-200 hover:bg-indigo-600 hover:text-white'
+                                  }`}
+                                >
+                                  <ListOrdered className="h-3 w-3" />
+                                  {prioRank !== undefined ? `#${prioRank}` : '+ Priority'}
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() =>
