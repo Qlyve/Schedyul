@@ -7,9 +7,11 @@ import type {
   RuleSet,
   ScheduleMetrics,
   ScheduleWarning,
+  SlotPriorityRule,
 } from '../types/index.ts';
 import type { NormalizedRules, TimedSlot } from './normalize.ts';
 import {
+  daysToMask,
   getBundleDayMask,
   getTimedSlots,
   normalizeCourseCode,
@@ -251,6 +253,92 @@ export function computeReferenceSimilarity(
   };
 }
 
+export function matchesPriorityRule(
+  bundle: EnrollableBundle,
+  rule: SlotPriorityRule,
+): boolean {
+  if (rule.mode === 'BUNDLE') {
+    return Boolean(rule.preferredBundleId && bundle.bundleId === rule.preferredBundleId);
+  }
+
+  const scope = rule.componentScope ?? 'ALL';
+  const timedSlots = getTimedSlots(bundle);
+  const targetSlots =
+    scope === 'ALL'
+      ? timedSlots
+      : timedSlots.filter((s) => s.componentType.toUpperCase() === scope);
+
+  if (targetSlots.length === 0) return false;
+
+  const prefDayMask =
+    rule.preferredDays && rule.preferredDays.length > 0
+      ? daysToMask(rule.preferredDays)
+      : 0;
+  const startBound =
+    rule.startMinutes !== undefined && rule.startMinutes !== null
+      ? rule.startMinutes
+      : null;
+  const endBound =
+    rule.endMinutes !== undefined && rule.endMinutes !== null
+      ? rule.endMinutes
+      : null;
+
+  for (const slot of targetSlots) {
+    if (prefDayMask !== 0 && (slot.dayMask & ~prefDayMask) !== 0) {
+      return false;
+    }
+    if (startBound !== null && slot.startMinutes < startBound) {
+      return false;
+    }
+    if (endBound !== null && slot.endMinutes > endBound) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Evaluates ordered enabled priorityRules against a schedule's bundles.
+ * Returns 1-based matched priority ranks and a strictly hierarchical lexicographic bonus
+ * so Rank #1 always dominates any combination of lower ranks.
+ */
+export function evaluatePriorityMatches(
+  bundles: readonly EnrollableBundle[],
+  priorityRules: readonly SlotPriorityRule[] | undefined,
+): { matchedRanks: number[]; bonusScore: number } {
+  const enabledRules = (priorityRules ?? []).filter((r) => r.enabled);
+  if (enabledRules.length === 0) {
+    return { matchedRanks: [], bonusScore: 0 };
+  }
+
+  const bundleByNormCode = new Map<string, EnrollableBundle>();
+  for (const b of bundles) {
+    bundleByNormCode.set(normalizeCourseCode(b.courseCode), b);
+  }
+
+  const matchedRanks: number[] = [];
+  let bonusScore = 0;
+  const effectiveCount = Math.min(enabledRules.length, 15);
+
+  for (let idx = 0; idx < enabledRules.length; idx += 1) {
+    const rule = enabledRules[idx];
+    const targetBundle = bundleByNormCode.get(normalizeCourseCode(rule.courseCode));
+    if (!targetBundle) continue;
+
+    if (matchesPriorityRule(targetBundle, rule)) {
+      matchedRanks.push(idx + 1);
+      if (idx < effectiveCount) {
+        bonusScore += 2 ** (effectiveCount - 1 - idx) * 1000;
+      } else {
+        bonusScore += 500;
+      }
+    }
+  }
+
+  return { matchedRanks, bonusScore };
+}
+
 export function computeScheduleScore(
   bundles: readonly EnrollableBundle[],
   metrics: ScheduleMetrics,
@@ -259,6 +347,13 @@ export function computeScheduleScore(
 ): number {
   const { weights } = normRules.rules;
   let score = 0;
+
+  // 0. Hierarchical Ranked Course / Time-Slot Priorities (Rank #1 dominates lower ranks)
+  const { bonusScore: priorityBonus } = evaluatePriorityMatches(
+    bundles,
+    normRules.rules.priorityRules,
+  );
+  score += priorityBonus;
 
   // 1. Minimize gaps
   if (weights.minimizeGaps !== 0) {
@@ -386,12 +481,23 @@ export function recomputeScheduleDerivedFields(
     similarityToReference,
   );
 
+  const { matchedRanks } = evaluatePriorityMatches(
+    schedule.bundles,
+    rules.priorityRules,
+  );
+
   const updated: GeneratedSchedule = {
     ...schedule,
     score,
     metrics,
     warnings,
   };
+
+  if (matchedRanks.length > 0) {
+    updated.matchedPriorityRanks = matchedRanks;
+  } else {
+    delete updated.matchedPriorityRanks;
+  }
 
   if (similarityToReference !== undefined) {
     updated.similarityToReference = similarityToReference;
