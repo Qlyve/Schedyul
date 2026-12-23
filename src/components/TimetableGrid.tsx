@@ -1,9 +1,13 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
   Calendar,
+  CalendarPlus,
+  Check,
+  ClipboardList,
   Clock,
+  ImageDown,
   Info,
   MapPin,
   ShieldAlert,
@@ -11,12 +15,18 @@ import {
 } from 'lucide-react';
 import { DAYS_OF_WEEK } from '../types/index.ts';
 import type {
+  Course,
   DayOfWeek,
   EnrollableBundle,
   GeneratedSchedule,
   MeetingSlot,
   ScheduleWarning,
 } from '../types/index.ts';
+import {
+  buildEnrollmentCodeList,
+  downloadScheduleIcs,
+  downloadSchedulePng,
+} from '../utils/index.ts';
 import {
   DAY_LABELS,
   formatDurationMinutes,
@@ -25,7 +35,9 @@ import {
 
 export interface TimetableGridProps {
   schedule: GeneratedSchedule | null;
+  coursesByCode?: Record<string, Course>;
   activeLabel?: string;
+  previewBundle?: EnrollableBundle | null;
   onSwapEquivalentBundle: (courseCode: string, newBundleId: string) => void;
 }
 
@@ -38,6 +50,7 @@ interface PositionedBlock {
   endMinutes: number;
   colorIndex: number;
   componentFacility: string;
+  isPreview?: boolean;
 }
 
 const COURSE_COLOR_STYLES = [
@@ -69,43 +82,38 @@ function warningBadgeStyle(warning: ScheduleWarning): string {
 
 export function TimetableGrid({
   schedule,
+  coursesByCode = {},
   activeLabel,
+  previewBundle = null,
   onSwapEquivalentBundle,
 }: TimetableGridProps) {
-  const { gridStartMin, gridEndMin, hourTicks, blocksByDay, tbaBundles, equivCourses } =
-    useMemo(() => {
-      const defaultStart = 420; // 7:00 AM
-      const defaultEnd = 1260; // 9:00 PM
+  const [copiedCodes, setCopiedCodes] = useState(false);
 
-      if (!schedule) {
-        const ticks: number[] = [];
-        for (let m = defaultStart; m <= defaultEnd; m += 60) ticks.push(m);
-        return {
-          gridStartMin: defaultStart,
-          gridEndMin: defaultEnd,
-          hourTicks: ticks,
-          blocksByDay: new Map<DayOfWeek, PositionedBlock[]>(),
-          tbaBundles: [] as EnrollableBundle[],
-          equivCourses: [] as {
-            bundle: EnrollableBundle;
-            alternatives: EnrollableBundle[];
-          }[],
-        };
-      }
+  const {
+    gridStartMin,
+    gridEndMin,
+    hourTicks,
+    blocksByDay,
+    tbaBundles,
+    equivCourses,
+  } = useMemo(() => {
+    const defaultStart = 420; // 7:00 AM
+    const defaultEnd = 1260; // 9:00 PM
 
-      let minStart = defaultStart;
-      let maxEnd = defaultEnd;
-      const byDay = new Map<DayOfWeek, PositionedBlock[]>();
-      for (const day of DAYS_OF_WEEK) {
-        byDay.set(day, []);
-      }
+    const byDay = new Map<DayOfWeek, PositionedBlock[]>();
+    for (const day of DAYS_OF_WEEK) {
+      byDay.set(day, []);
+    }
 
-      const tbaList: EnrollableBundle[] = [];
-      const equivList: {
-        bundle: EnrollableBundle;
-        alternatives: EnrollableBundle[];
-      }[] = [];
+    let minStart = defaultStart;
+    let maxEnd = defaultEnd;
+    const tbaList: EnrollableBundle[] = [];
+    const equivList: {
+      bundle: EnrollableBundle;
+      alternatives: EnrollableBundle[];
+    }[] = [];
 
+    if (schedule) {
       schedule.bundles.forEach((bundle, idx) => {
         if (bundle.hasTbaSlot) {
           tbaList.push(bundle);
@@ -136,8 +144,7 @@ export function TimetableGrid({
           const matchingComponent = bundle.components.find(
             (c) => c.classId === slot.classId,
           );
-          const facility =
-            slot.facility || matchingComponent?.facility || 'TBA';
+          const facility = slot.facility || matchingComponent?.facility || 'TBA';
 
           for (const day of slot.days) {
             const list = byDay.get(day);
@@ -156,23 +163,76 @@ export function TimetableGrid({
           }
         }
       });
+    }
 
-      const ticks: number[] = [];
-      for (let m = minStart; m <= maxEnd; m += 60) {
-        ticks.push(m);
+    // Add live ghost preview blocks when hovering a section in SectionInspectorDrawer
+    if (previewBundle) {
+      for (const slot of previewBundle.slots) {
+        if (
+          slot.isTba ||
+          slot.startMinutes === null ||
+          slot.endMinutes === null ||
+          slot.endMinutes <= slot.startMinutes
+        ) {
+          continue;
+        }
+        if (slot.startMinutes < minStart) {
+          minStart = Math.floor(slot.startMinutes / 60) * 60;
+        }
+        if (slot.endMinutes > maxEnd) {
+          maxEnd = Math.ceil(slot.endMinutes / 60) * 60;
+        }
+        for (const day of slot.days) {
+          const list = byDay.get(day);
+          if (list) {
+            list.push({
+              key: `preview-${previewBundle.bundleId}-${slot.slotId}-${day}`,
+              bundle: previewBundle,
+              slot,
+              day,
+              startMinutes: slot.startMinutes,
+              endMinutes: slot.endMinutes,
+              colorIndex: 0,
+              componentFacility: slot.facility || 'TBA',
+              isPreview: true,
+            });
+          }
+        }
       }
+    }
 
-      return {
-        gridStartMin: minStart,
-        gridEndMin: maxEnd,
-        hourTicks: ticks,
-        blocksByDay: byDay,
-        tbaBundles: tbaList,
-        equivCourses: equivList,
-      };
-    }, [schedule]);
+    const ticks: number[] = [];
+    for (let m = minStart; m <= maxEnd; m += 60) {
+      ticks.push(m);
+    }
 
-  if (!schedule) {
+    return {
+      gridStartMin: minStart,
+      gridEndMin: maxEnd,
+      hourTicks: ticks,
+      blocksByDay: byDay,
+      tbaBundles: tbaList,
+      equivCourses: equivList,
+    };
+  }, [schedule, previewBundle]);
+
+  const handleCopyEnrollmentCodes = async () => {
+    if (!schedule) return;
+    const text = buildEnrollmentCodeList(
+      schedule,
+      coursesByCode,
+      activeLabel || 'Active Schedule',
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCodes(true);
+      window.setTimeout(() => setCopiedCodes(false), 2000);
+    } catch {
+      // Fallback: ignore if clipboard API unavailable
+    }
+  };
+
+  if (!schedule && !previewBundle) {
     return (
       <section
         aria-label="Weekly Timetable Grid"
@@ -183,60 +243,121 @@ export function TimetableGrid({
           No Schedule Selected
         </h3>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Select courses on the left and click <strong>Generate Schedules</strong>, or
-          choose a saved plan from the Plan A / B / C deck.
+          Pick your courses in the left panel, inspect sections if desired, and click{' '}
+          <strong>Generate Schedules</strong>—or choose a saved plan from the Plan A / B / C
+          deck.
         </p>
       </section>
     );
   }
 
   const totalSpanMinutes = Math.max(60, gridEndMin - gridStartMin);
-  const gridHeightPx = (totalSpanMinutes / 60) * 52;
+  const gridHeightPx = (totalSpanMinutes / 60) * 60;
 
   return (
     <section
       aria-label="Weekly Timetable Grid"
       className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-4"
     >
-      {/* Header & Metrics Summary */}
+      {/* Header, Metrics & Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Calendar className="h-4 w-4 text-indigo-400" />
           <h2 className="text-sm font-semibold text-slate-100">
             {activeLabel ? `Timetable — ${activeLabel}` : 'Weekly Timetable'}
           </h2>
+          {previewBundle && (
+            <span className="rounded-full bg-indigo-500/20 border border-indigo-400/40 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
+              Previewing {previewBundle.courseCode} {previewBundle.displaySection}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
-            Acad: <strong className="text-indigo-300">{schedule.metrics.academicUnits}u</strong>
-          </span>
-          <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
-            Non-Acad:{' '}
-            <strong className="text-teal-300">{schedule.metrics.nonAcademicUnits}u</strong>
-          </span>
-          <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
-            Free Days:{' '}
-            <strong className="text-emerald-300">
-              {schedule.metrics.freeDays.length > 0
-                ? schedule.metrics.freeDays.join(', ')
-                : 'None'}
-            </strong>
-          </span>
-          <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
-            Gaps:{' '}
-            <strong className="text-slate-100">
-              {formatDurationMinutes(schedule.metrics.totalGapMinutes)}
-            </strong>
-          </span>
-          <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
-            Score: <strong className="text-amber-300">{schedule.score}</strong>
-          </span>
+          {schedule && (
+            <>
+              <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
+                Acad:{' '}
+                <strong className="text-indigo-300">{schedule.metrics.academicUnits}u</strong>
+              </span>
+              <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
+                Non-Acad:{' '}
+                <strong className="text-teal-300">
+                  {schedule.metrics.nonAcademicUnits}u
+                </strong>
+              </span>
+              <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
+                Free:{' '}
+                <strong className="text-emerald-300">
+                  {schedule.metrics.freeDays.length > 0
+                    ? schedule.metrics.freeDays.join(', ')
+                    : 'None'}
+                </strong>
+              </span>
+              <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
+                Gaps:{' '}
+                <strong className="text-slate-100">
+                  {formatDurationMinutes(schedule.metrics.totalGapMinutes)}
+                </strong>
+              </span>
+              <span className="rounded-md bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300">
+                Score: <strong className="text-amber-300">{schedule.score}</strong>
+              </span>
+
+              {/* Export Action Strip */}
+              <div className="flex items-center gap-1 border-l border-slate-800 pl-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyEnrollmentCodes()}
+                  title="Copy enrollment section codes to clipboard"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  {copiedCodes ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardList className="h-3 w-3 text-indigo-400" />
+                      Copy Codes
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadScheduleIcs(schedule, coursesByCode, {
+                      calendarName: activeLabel
+                        ? `Schedyul - ${activeLabel}`
+                        : 'Schedyul Timetable',
+                    })
+                  }
+                  title="Download .ics calendar for Google/Apple/Outlook Calendar"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  <CalendarPlus className="h-3 w-3 text-emerald-400" />
+                  .ics
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadSchedulePng(schedule, activeLabel || 'Timetable')
+                  }
+                  title="Download high-DPI PNG snapshot of this timetable"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  <ImageDown className="h-3 w-3 text-amber-400" />
+                  PNG
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
       {/* Warnings & Prerequisite Strip */}
-      {schedule.warnings.length > 0 && (
+      {schedule && schedule.warnings.length > 0 && (
         <div
           aria-label="Schedule warnings and prerequisites"
           className="flex flex-wrap gap-1.5"
@@ -309,9 +430,9 @@ export function TimetableGrid({
 
       {/* Mon–Sat Visual Timetable Grid */}
       <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
-        <div className="min-w-[700px]">
+        <div className="min-w-[580px]">
           {/* Column Headers */}
-          <div className="grid grid-cols-[68px_repeat(6,minmax(0,1fr))] border-b border-slate-800 bg-slate-900/90">
+          <div className="grid grid-cols-[58px_repeat(6,minmax(0,1fr))] border-b border-slate-800 bg-slate-900/90">
             <div className="px-2 py-2 text-[11px] font-semibold text-slate-400">
               Time
             </div>
@@ -327,7 +448,7 @@ export function TimetableGrid({
 
           {/* Hourly Body */}
           <div
-            className="relative grid grid-cols-[68px_repeat(6,minmax(0,1fr))]"
+            className="relative grid grid-cols-[58px_repeat(6,minmax(0,1fr))]"
             style={{ height: `${gridHeightPx}px` }}
           >
             {/* Time Axis */}
@@ -379,24 +500,45 @@ export function TimetableGrid({
                         ? block.bundle.instructors.join(', ')
                         : 'TBA';
 
+                    const durationMin = block.endMinutes - block.startMinutes;
+                    const startText = formatMinutes12h(block.startMinutes);
+                    const endText = formatMinutes12h(block.endMinutes);
+                    const compactTimeRange =
+                      startText.slice(-2) === endText.slice(-2)
+                        ? `${startText.slice(0, -3)}–${endText}`
+                        : `${startText}–${endText}`;
+                    const tooltipText = [
+                      `${block.bundle.courseCode} ${block.bundle.displaySection} (${block.slot.componentType})`,
+                      block.bundle.activity ? `Activity: ${block.bundle.activity}` : '',
+                      `${startText}–${endText}`,
+                      `Room: ${block.componentFacility}`,
+                      `Instructor: ${instructorsLabel}`,
+                      block.bundle.requiresConsent ? 'Consent Required (COI)' : '',
+                    ]
+                      .filter(Boolean)
+                      .join('\n');
+
                     return (
                       <div
                         key={block.key}
+                        title={tooltipText}
                         style={{
                           top: `${topPct}%`,
                           height: `${Math.max(heightPct, 4.5)}%`,
                         }}
-                        className={`absolute left-1 right-1 z-10 overflow-hidden rounded-lg border px-2 py-1 shadow-sm flex flex-col justify-between ${
-                          COURSE_COLOR_STYLES[block.colorIndex]
+                        className={`absolute left-1 right-1 overflow-hidden rounded-lg border px-1.5 py-1 shadow-sm flex flex-col justify-between ${
+                          block.isPreview
+                            ? 'z-20 border-dashed border-2 border-indigo-300 bg-indigo-500/35 text-white ring-2 ring-indigo-400/30 pointer-events-none'
+                            : `z-10 ${COURSE_COLOR_STYLES[block.colorIndex]}`
                         }`}
                       >
-                        <div className="space-y-0.5 min-w-0">
+                        <div className="space-y-0.5 min-w-0 leading-tight">
                           <div className="flex items-center justify-between gap-1">
                             <span className="truncate text-[11px] font-bold">
                               {block.bundle.courseCode} {block.bundle.displaySection}
                             </span>
                             <span className="shrink-0 rounded bg-slate-950/50 px-1 text-[9px] font-semibold">
-                              {block.slot.componentType}
+                              {block.isPreview ? 'PREVIEW' : block.slot.componentType}
                             </span>
                           </div>
 
@@ -408,21 +550,20 @@ export function TimetableGrid({
 
                           <div className="flex items-center gap-1 truncate text-[10px] opacity-85">
                             <Clock className="h-2.5 w-2.5 shrink-0" />
-                            <span>
-                              {formatMinutes12h(block.startMinutes)}–
-                              {formatMinutes12h(block.endMinutes)}
-                            </span>
+                            <span className="truncate">{compactTimeRange}</span>
                           </div>
 
                           <div className="flex items-center gap-1 truncate text-[10px] opacity-85">
                             <MapPin className="h-2.5 w-2.5 shrink-0" />
-                            <span>{block.componentFacility}</span>
+                            <span className="truncate">{block.componentFacility}</span>
                           </div>
 
-                          <div className="flex items-center gap-1 truncate text-[10px] opacity-80">
-                            <User className="h-2.5 w-2.5 shrink-0" />
-                            <span>{instructorsLabel}</span>
-                          </div>
+                          {durationMin >= 90 && (
+                            <div className="flex items-center gap-1 truncate text-[10px] opacity-80">
+                              <User className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate">{instructorsLabel}</span>
+                            </div>
+                          )}
                         </div>
 
                         {block.bundle.requiresConsent && (
