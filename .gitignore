@@ -1,0 +1,29 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.local
+
+# Private University Course Data (NEVER COMMIT)
+data/private/
+private-data/
+*.raw.json
+*.private.json
+*.schedyul.json
+!tests/fixtures/**/*.json
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS / Editor Artifacts
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
