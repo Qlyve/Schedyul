@@ -5,11 +5,9 @@ import { DEFAULT_RULE_SET } from '../../src/types/index.ts';
 import {
   buildEnrollmentCodeList,
   buildScheduleIcs,
-  buildTargetedExtractionSnippet,
-  parseCourseCodeList,
 } from '../../src/utils/index.ts';
 
-describe('Phase 4 exports & extraction helper utilities', () => {
+describe('Schedule export utilities', () => {
   it('generates valid RFC 5545 .ics calendar content with recurring weekly events', async () => {
     const { catalog } = loadSampleCatalog();
     const solver = createLocalSolverEngine();
@@ -21,7 +19,7 @@ describe('Phase 4 exports & extraction helper utilities', () => {
       courses,
       rules: {
         ...DEFAULT_RULE_SET,
-        lockedBundles: { 'LANG 10': '100302' }, // Consent section Z to verify COI warning in description
+        lockedBundles: { 'LANG 10': '100302' },
       },
       maxResults: 1,
     });
@@ -57,24 +55,5 @@ describe('Phase 4 exports & extraction helper utilities', () => {
     expect(sheet).toContain('6 Academic + 2 Non-Academic');
     expect(sheet).toContain('CS 101');
     expect(sheet).toContain('PE 12');
-  });
-
-  it('generates a polite, institution-agnostic extraction snippet with normalized course codes', () => {
-    const codes = parseCourseCodeList('cs 101, phys  10\nCS 101; pe 12');
-    expect(codes).toEqual(['CS 101', 'PHYS 10', 'PE 12']);
-
-    const snippet = buildTargetedExtractionSnippet({
-      endpointTemplate: 'https://portal.example/api/classes?search={{QUERY}}&page={{PAGE}}',
-      courseCodes: codes,
-      delayMs: 100, // Should clamp safely up to 300ms minimum
-      maxPagesPerCourse: 10,
-    });
-
-    expect(snippet).toContain('const DELAY_MS = 300;');
-    expect(snippet).toContain('"CS 101"');
-    expect(snippet).toContain('"PHYS 10"');
-    expect(snippet).toContain('"PE 12"');
-    expect(snippet).toContain("credentials: 'include'");
-    expect(snippet).toContain('schedyul-extracted.json');
   });
 });
