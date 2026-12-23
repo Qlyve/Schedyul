@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   BookOpen,
   Calendar,
   Database,
+  FileUp,
   PanelLeftOpen,
   PanelRightOpen,
   Play,
   ShieldCheck,
   Sliders,
   Sparkles,
-  Terminal,
   Wrench,
   X,
 } from 'lucide-react';
@@ -19,7 +19,6 @@ import {
   BatchImporter,
   countActiveRules,
   CourseSelector,
-  ExtractionGuideModal,
   PlanDeck,
   RuleSidebar,
   SectionInspectorDrawer,
@@ -33,11 +32,11 @@ export type AppProps = UseWorkspaceOptions;
 export default function App(props: AppProps = {}) {
   const ws = useWorkspace(props);
   const [isImporterOpen, setIsImporterOpen] = useState(false);
-  const [isExtractionGuideOpen, setIsExtractionGuideOpen] = useState(false);
   const [isCoursesOpen, setIsCoursesOpen] = useState(true);
   const [isRulesOpen, setIsRulesOpen] = useState(true);
   const [inspectingCourseCode, setInspectingCourseCode] = useState<string | null>(null);
   const [hoveredBundle, setHoveredBundle] = useState<EnrollableBundle | null>(null);
+  const [isQuickDropDragging, setIsQuickDropDragging] = useState(false);
 
   const activeLabel = ws.activePlan
     ? ws.activePlan.name
@@ -63,6 +62,19 @@ export default function App(props: AppProps = {}) {
 
   const handleGenerate = () => {
     void ws.solveSchedules();
+  };
+
+  const handleQuickDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsQuickDropDragging(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length === 0) return;
+    try {
+      const texts = await Promise.all(files.map((f) => f.text()));
+      ws.importRawJson(texts, {});
+    } catch {
+      // Error surfaced via ws.errorMessage
+    }
   };
 
   return (
@@ -119,15 +131,6 @@ export default function App(props: AppProps = {}) {
                 <span>Rules ({activeRulesCount})</span>
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setIsExtractionGuideOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
-            >
-              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Extract Guide</span>
-            </button>
 
             <button
               type="button"
@@ -207,47 +210,55 @@ export default function App(props: AppProps = {}) {
           </aside>
         )}
 
-        {/* Fluid Center Stage: Quickstart + Diagnostics (if Rules collapsed) + Timetable + Plan Deck */}
+        {/* Fluid Center Stage: Drop-to-Import Quickstart + Diagnostics + Timetable + Plan Deck */}
         <div className="flex-1 min-w-0 space-y-4">
           {ws.catalogCoursesList.length === 0 && (
-            <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40 p-6 space-y-4">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isQuickDropDragging) setIsQuickDropDragging(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                setIsQuickDropDragging(false);
+              }}
+              onDrop={(e) => void handleQuickDrop(e)}
+              className={`rounded-2xl border-2 border-dashed p-6 space-y-4 transition-colors ${
+                isQuickDropDragging
+                  ? 'border-indigo-400 bg-indigo-500/15'
+                  : 'border-indigo-500/35 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40'
+              }`}
+            >
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-widest text-indigo-400">
                   Zero-Data BYOD Workspace
                 </p>
                 <h2 className="text-xl font-bold tracking-tight text-slate-100">
-                  Import your course snapshots or explore with synthetic sample data
+                  Drop your compiled course .json file here to get started
                 </h2>
                 <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
                   All parsing, constraint solving, and schedule storage happen strictly inside
-                  your browser via IndexedDB. No external servers, trackers, or institution
-                  identifiers are stored.
+                  your browser via IndexedDB. Drag and drop your extracted{' '}
+                  <code>.json</code> catalog file directly here, or explore with synthetic
+                  sample data.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => ws.loadSampleCatalogData()}
+                  onClick={() => setIsImporterOpen(true)}
                   className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
                 >
-                  <Sparkles className="h-4 w-4" />
-                  Load Sample Catalog
+                  <FileUp className="h-4 w-4" />
+                  Drop / Upload .json Catalog
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsImporterOpen(true)}
+                  onClick={() => ws.loadSampleCatalogData()}
                   className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
                 >
-                  <Database className="h-4 w-4 text-indigo-400" />
-                  Paste / Upload JSON Catalog
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsExtractionGuideOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 transition-colors"
-                >
-                  <Terminal className="h-4 w-4 text-emerald-400" />
-                  Targeted Extraction Guide
+                  <Sparkles className="h-4 w-4 text-indigo-400" />
+                  Load Sample Catalog
                 </button>
               </div>
             </div>
@@ -330,13 +341,10 @@ export default function App(props: AppProps = {}) {
           <aside className="w-full lg:w-[292px] xl:w-[308px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-84px)]">
             <RuleSidebar
               rules={ws.workspace.activeRules}
-              ruleTemplates={ws.workspace.ruleTemplates}
               courses={ws.catalogCoursesList}
+              selectedCourseCodes={ws.workspace.selectedCourseCodes}
               solverOutput={ws.solverOutput}
               onUpdateRules={ws.updateRules}
-              onApplyTemplate={ws.applyRuleTemplate}
-              onSaveCustomTemplate={ws.saveCustomRuleTemplate}
-              onDeleteTemplate={ws.deleteRuleTemplate}
               onApplyRelaxation={(ruleKey) => {
                 void ws.applyDiagnosticRelaxation(ruleKey);
               }}
@@ -382,7 +390,7 @@ export default function App(props: AppProps = {}) {
         onHoverBundle={setHoveredBundle}
       />
 
-      {/* Batch Catalog Importer Modal */}
+      {/* Simplified File-Drop Catalog Importer Modal */}
       <BatchImporter
         isOpen={isImporterOpen}
         onClose={() => setIsImporterOpen(false)}
@@ -390,16 +398,7 @@ export default function App(props: AppProps = {}) {
         onLoadSampleCatalog={ws.loadSampleCatalogData}
         onClearCatalog={ws.clearCatalog}
         lastReport={ws.lastImportReport}
-        existingWatchlist={ws.workspace.catalog.watchlist}
         courseCount={ws.catalogCoursesList.length}
-      />
-
-      {/* Polite Targeted Course Extraction Assistant Modal */}
-      <ExtractionGuideModal
-        isOpen={isExtractionGuideOpen}
-        onClose={() => setIsExtractionGuideOpen(false)}
-        initialWatchlist={ws.workspace.catalog.watchlist}
-        onOpenImporter={() => setIsImporterOpen(true)}
       />
     </div>
   );
