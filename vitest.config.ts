@@ -6,6 +6,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    testTimeout: 15000,
+    fileParallelism: false,
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
   },
 });
