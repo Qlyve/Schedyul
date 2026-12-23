@@ -1,30 +1,26 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
-  BookmarkPlus,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   Clock,
+  ListOrdered,
   PanelRightClose,
   Plus,
   Sliders,
-  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
-import {
-  DAYS_OF_WEEK,
-  DEFAULT_OPTIMIZATION_WEIGHTS,
-  DEFAULT_RULE_SET,
-} from '../types/index.ts';
+import { DAYS_OF_WEEK } from '../types/index.ts';
 import type {
   Course,
-  CourseDayAffinityRule,
-  CoursePairRule,
   DayOfWeek,
-  OptimizationWeights,
+  PriorityComponentScope,
+  PriorityTargetMode,
   RuleSet,
-  RuleTemplate,
+  SlotPriorityRule,
   SolverOutput,
   TimeWindow,
 } from '../types/index.ts';
@@ -32,85 +28,17 @@ import { DAY_LABELS, formatMinutes12h } from './timeUtils.ts';
 
 export interface RuleSidebarProps {
   rules: RuleSet;
-  ruleTemplates: RuleTemplate[];
   courses: Course[];
+  selectedCourseCodes?: string[];
   solverOutput: SolverOutput | null;
   onUpdateRules: (updater: Partial<RuleSet> | ((prev: RuleSet) => RuleSet)) => void;
-  onApplyTemplate: (template: RuleTemplate) => void;
-  onSaveCustomTemplate: (name: string, description?: string) => RuleTemplate;
-  onDeleteTemplate: (id: string) => void;
   onApplyRelaxation: (ruleKey: string) => void;
   onCollapseSidebar?: () => void;
 }
 
-const BUILTIN_PRESETS: RuleTemplate[] = [
-  {
-    id: 'builtin-balanced',
-    name: 'Balanced Default',
-    description: 'Academic labs cap off, minimal gaps, compact days.',
-    rules: {
-      ...DEFAULT_RULE_SET,
-      weights: { ...DEFAULT_OPTIMIZATION_WEIGHTS },
-    },
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'builtin-no-sat',
-    name: 'No Saturday',
-    description: 'Keep Saturdays completely free.',
-    rules: {
-      ...DEFAULT_RULE_SET,
-      blockedDays: ['SAT'],
-      weights: { ...DEFAULT_OPTIMIZATION_WEIGHTS },
-    },
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'builtin-no-b2b-labs',
-    name: 'No Back-to-Back Labs',
-    description: 'Max 1 academic lab per day and no zero-gap labs.',
-    rules: {
-      ...DEFAULT_RULE_SET,
-      maxLabsPerDay: 1,
-      academicLabsOnly: true,
-      noBackToBackLabs: true,
-      weights: { ...DEFAULT_OPTIMIZATION_WEIGHTS },
-    },
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'builtin-compact-morning',
-    name: 'Compact Morning',
-    description: '8:00 AM - 4:00 PM window with morning preference.',
-    rules: {
-      ...DEFAULT_RULE_SET,
-      earliestStartMinutes: 480,
-      latestEndMinutes: 960,
-      blockedDays: ['SAT'],
-      weights: {
-        ...DEFAULT_OPTIMIZATION_WEIGHTS,
-        preferMorning: 3,
-        compactDays: 3,
-      },
-    },
-    createdAt: '',
-    updatedAt: '',
-  },
-];
-
 const TIME_OPTIONS: number[] = [];
 for (let m = 360; m <= 1290; m += 30) {
   TIME_OPTIONS.push(m);
-}
-
-function parseInstructorList(raw: string): string[] {
-  return raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
 }
 
 export function countActiveRules(rules: RuleSet): number {
@@ -125,12 +53,7 @@ export function countActiveRules(rules: RuleSet): number {
   if (rules.excludeConsentRequired) count += 1;
   if (rules.excludeFullSections) count += 1;
   if (rules.excludeTbaTimes) count += 1;
-  if (rules.maxContactHoursPerDay !== null) count += 1;
-  if (rules.maxAcademicUnitsPerDay !== null) count += 1;
-  if (rules.preferredInstructors.length > 0) count += 1;
-  if (rules.excludedInstructors.length > 0) count += 1;
-  if (rules.coursePairRules.some((r) => r.enabled)) count += 1;
-  if (rules.courseDayAffinityRules.some((r) => r.enabled)) count += 1;
+  count += (rules.priorityRules ?? []).filter((r) => r.enabled).length;
   return count;
 }
 
@@ -178,42 +101,97 @@ function AccordionGroup({
   );
 }
 
+function formatPriorityRuleSummary(
+  rule: SlotPriorityRule,
+  coursesByCode: ReadonlyMap<string, Course>,
+): string {
+  if (rule.mode === 'BUNDLE') {
+    const course = coursesByCode.get(rule.courseCode);
+    const bundle = course?.bundles.find((b) => b.bundleId === rule.preferredBundleId);
+    if (!bundle) return `Section ${rule.preferredBundleId ?? '—'}`;
+    const slotDesc = bundle.slots
+      .filter((s) => !s.isTba)
+      .map(
+        (s) =>
+          `${s.componentType} ${s.days.join('/')} ${formatMinutes12h(
+            s.startMinutes,
+          )}–${formatMinutes12h(s.endMinutes)}`,
+      )
+      .join(', ');
+    return `${bundle.displaySection}${bundle.activity ? ` (${bundle.activity})` : ''}${
+      slotDesc ? ` · ${slotDesc}` : ''
+    }`;
+  }
+
+  const scopeLabel =
+    rule.componentScope === 'LEC'
+      ? 'LEC'
+      : rule.componentScope === 'LAB'
+        ? 'LAB'
+        : 'LEC & LAB';
+  const daysText =
+    rule.preferredDays && rule.preferredDays.length > 0
+      ? rule.preferredDays.map((d) => DAY_LABELS[d]).join('/')
+      : 'Any day';
+  const timeText =
+    rule.startMinutes != null && rule.endMinutes != null
+      ? `${formatMinutes12h(rule.startMinutes)}–${formatMinutes12h(rule.endMinutes)}`
+      : rule.startMinutes != null
+        ? `After ${formatMinutes12h(rule.startMinutes)}`
+        : rule.endMinutes != null
+          ? `Before ${formatMinutes12h(rule.endMinutes)}`
+          : 'Any time';
+
+  return `${scopeLabel} · ${daysText} · ${timeText}`;
+}
+
 export function RuleSidebar({
   rules,
-  ruleTemplates,
   courses,
+  selectedCourseCodes = [],
   solverOutput,
   onUpdateRules,
-  onApplyTemplate,
-  onSaveCustomTemplate,
-  onDeleteTemplate,
   onApplyRelaxation,
   onCollapseSidebar,
 }: RuleSidebarProps) {
-  const [templateName, setTemplateName] = useState('');
-
   // Collapsible accordion group state
-  const [openPresets, setOpenPresets] = useState(true);
+  const [openPriorities, setOpenPriorities] = useState(true);
   const [openTimeDays, setOpenTimeDays] = useState(true);
   const [openLabsSafety, setOpenLabsSafety] = useState(true);
   const [openWindows, setOpenWindows] = useState(false);
-  const [openAdvanced, setOpenAdvanced] = useState(false);
+
+  // Ranked Priority creation form
+  const [prioCourse, setPrioCourse] = useState('');
+  const [prioMode, setPrioMode] = useState<PriorityTargetMode>('BUNDLE');
+  const [prioBundleId, setPrioBundleId] = useState('');
+  const [prioScope, setPrioScope] = useState<PriorityComponentScope>('ALL');
+  const [prioDays, setPrioDays] = useState<DayOfWeek[]>([]);
+  const [prioStart, setPrioStart] = useState<number | ''>(480); // 8:00 AM default
+  const [prioEnd, setPrioEnd] = useState<number | ''>(720); // 12:00 PM default
 
   // Blocked window creation form
   const [newWindowLabel, setNewWindowLabel] = useState('Lunch');
   const [newWindowStart, setNewWindowStart] = useState(720);
   const [newWindowEnd, setNewWindowEnd] = useState(780);
 
-  // Course pair rule creation form
-  const [pairCourseA, setPairCourseA] = useState('');
-  const [pairCourseB, setPairCourseB] = useState('');
-  const [pairMode, setPairMode] = useState<'NOT_SAME_DAY' | 'PREFER_SAME_DAY'>(
-    'NOT_SAME_DAY',
-  );
+  const coursesByCode = useMemo(() => {
+    const map = new Map<string, Course>();
+    for (const c of courses) map.set(c.courseCode, c);
+    return map;
+  }, [courses]);
 
-  // Course day affinity form
-  const [affinityCourse, setAffinityCourse] = useState('');
-  const [affinityDays, setAffinityDays] = useState<DayOfWeek[]>(['SAT']);
+  // Prioritize basket courses first in the priority picker dropdown
+  const orderedPickerCourses = useMemo(() => {
+    const selSet = new Set(selectedCourseCodes);
+    return [...courses].sort((a, b) => {
+      const aSel = selSet.has(a.courseCode) ? 0 : 1;
+      const bSel = selSet.has(b.courseCode) ? 0 : 1;
+      return aSel !== bSel ? aSel - bSel : a.courseCode.localeCompare(b.courseCode);
+    });
+  }, [courses, selectedCourseCodes]);
+
+  const activePrioCourseObj = prioCourse ? coursesByCode.get(prioCourse) : undefined;
+  const priorityRules = rules.priorityRules ?? [];
 
   const toggleBlockedDay = (day: DayOfWeek) => {
     onUpdateRules((prev) => {
@@ -258,91 +236,77 @@ export function RuleSidebar({
     }));
   };
 
-  const handleSaveTemplate = () => {
-    if (!templateName.trim()) return;
-    onSaveCustomTemplate(templateName.trim());
-    setTemplateName('');
-  };
+  const handleAddPriorityRule = () => {
+    if (!prioCourse) return;
+    if (prioMode === 'BUNDLE' && !prioBundleId) return;
+    if (
+      prioMode === 'TIME_SLOT' &&
+      prioStart !== '' &&
+      prioEnd !== '' &&
+      prioEnd <= prioStart
+    ) {
+      return;
+    }
 
-  const addCoursePairRule = () => {
-    const a = pairCourseA.trim();
-    const b = pairCourseB.trim();
-    if (!a || !b || a === b) return;
-    const rule: CoursePairRule = {
-      id: `pair-${Date.now()}`,
-      courseA: a,
-      courseB: b,
-      mode: pairMode,
-      enabled: true,
-    };
+    const newRule: SlotPriorityRule =
+      prioMode === 'BUNDLE'
+        ? {
+            id: `prio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            courseCode: prioCourse,
+            mode: 'BUNDLE',
+            preferredBundleId: prioBundleId,
+            enabled: true,
+          }
+        : {
+            id: `prio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            courseCode: prioCourse,
+            mode: 'TIME_SLOT',
+            componentScope: prioScope,
+            preferredDays: [...prioDays],
+            startMinutes: prioStart === '' ? null : prioStart,
+            endMinutes: prioEnd === '' ? null : prioEnd,
+            enabled: true,
+          };
+
     onUpdateRules((prev) => ({
       ...prev,
-      coursePairRules: [...prev.coursePairRules, rule],
+      priorityRules: [...(prev.priorityRules ?? []), newRule],
     }));
-    setPairCourseA('');
-    setPairCourseB('');
+    setPrioBundleId('');
   };
 
-  const toggleCoursePairRule = (id: string) => {
+  const movePriorityRule = (index: number, direction: -1 | 1) => {
+    onUpdateRules((prev) => {
+      const list = [...(prev.priorityRules ?? [])];
+      const target = index + direction;
+      if (target < 0 || target >= list.length) return prev;
+      const tmp = list[index];
+      list[index] = list[target];
+      list[target] = tmp;
+      return { ...prev, priorityRules: list };
+    });
+  };
+
+  const togglePriorityRule = (id: string) => {
     onUpdateRules((prev) => ({
       ...prev,
-      coursePairRules: prev.coursePairRules.map((r) =>
+      priorityRules: (prev.priorityRules ?? []).map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r,
       ),
     }));
   };
 
-  const removeCoursePairRule = (id: string) => {
+  const removePriorityRule = (id: string) => {
     onUpdateRules((prev) => ({
       ...prev,
-      coursePairRules: prev.coursePairRules.filter((r) => r.id !== id),
-    }));
-  };
-
-  const addDayAffinityRule = () => {
-    const code = affinityCourse.trim();
-    if (!code || affinityDays.length === 0) return;
-    const rule: CourseDayAffinityRule = {
-      id: `aff-${Date.now()}`,
-      courseCode: code,
-      avoidDays: [...affinityDays],
-      enabled: true,
-    };
-    onUpdateRules((prev) => ({
-      ...prev,
-      courseDayAffinityRules: [...prev.courseDayAffinityRules, rule],
-    }));
-    setAffinityCourse('');
-  };
-
-  const toggleDayAffinityRule = (id: string) => {
-    onUpdateRules((prev) => ({
-      ...prev,
-      courseDayAffinityRules: prev.courseDayAffinityRules.map((r) =>
-        r.id === id ? { ...r, enabled: !r.enabled } : r,
-      ),
-    }));
-  };
-
-  const removeDayAffinityRule = (id: string) => {
-    onUpdateRules((prev) => ({
-      ...prev,
-      courseDayAffinityRules: prev.courseDayAffinityRules.filter((r) => r.id !== id),
-    }));
-  };
-
-  const updateWeight = (key: keyof OptimizationWeights, value: number) => {
-    onUpdateRules((prev) => ({
-      ...prev,
-      weights: {
-        ...prev.weights,
-        [key]: value,
-      },
+      priorityRules: (prev.priorityRules ?? []).filter((r) => r.id !== id),
     }));
   };
 
   const hasEmptySolverResult =
     solverOutput !== null && solverOutput.schedules.length === 0;
+
+  const activePriorityCount = priorityRules.filter((r) => r.enabled).length;
 
   const activeTimeCount =
     (rules.earliestStartMinutes !== null ? 1 : 0) +
@@ -359,14 +323,6 @@ export function RuleSidebar({
 
   const activeWindowCount = rules.blockedWindows.filter((w) => w.enabled).length;
 
-  const activeAdvancedCount =
-    (rules.maxContactHoursPerDay !== null ? 1 : 0) +
-    (rules.maxAcademicUnitsPerDay !== null ? 1 : 0) +
-    (rules.preferredInstructors.length > 0 ? 1 : 0) +
-    (rules.excludedInstructors.length > 0 ? 1 : 0) +
-    rules.coursePairRules.filter((r) => r.enabled).length +
-    rules.courseDayAffinityRules.filter((r) => r.enabled).length;
-
   return (
     <section
       aria-label="Scheduling Rules"
@@ -382,19 +338,17 @@ export function RuleSidebar({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {onCollapseSidebar && (
-            <button
-              type="button"
-              onClick={onCollapseSidebar}
-              aria-label="Collapse rules sidebar"
-              title="Collapse rules sidebar"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            >
-              <PanelRightClose className="h-4 w-4" />
-            </button>
-          )}
-        </div>
+        {onCollapseSidebar && (
+          <button
+            type="button"
+            onClick={onCollapseSidebar}
+            aria-label="Collapse rules sidebar"
+            title="Collapse rules sidebar"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+          >
+            <PanelRightClose className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Scrollable Accordion Content */}
@@ -448,74 +402,289 @@ export function RuleSidebar({
           </div>
         )}
 
-        {/* 1. Presets & Saved Templates */}
+        {/* 1. Ranked Course & Time-Slot Priorities (#1 Highest First) */}
         <AccordionGroup
-          title="Presets & Templates"
-          badge={ruleTemplates.length > 0 ? `${ruleTemplates.length} saved` : undefined}
-          isOpen={openPresets}
-          onToggle={() => setOpenPresets((v) => !v)}
+          title="Priority Order"
+          badge={activePriorityCount > 0 ? `${activePriorityCount} ranked` : undefined}
+          isOpen={openPriorities}
+          onToggle={() => setOpenPriorities((v) => !v)}
         >
-          <div className="flex flex-wrap gap-1.5">
-            {BUILTIN_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onApplyTemplate(preset)}
-                title={preset.description}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-indigo-500/60 hover:text-indigo-200"
-              >
-                <Sparkles className="h-3 w-3 text-indigo-400" />
-                {preset.name}
-              </button>
-            ))}
-          </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Rank your top course LEC/LAB slots in order. <strong>#1</strong> gets top
+            priority, followed by <strong>#2</strong>, <strong>#3</strong>, and so on without
+            blocking valid backups.
+          </p>
 
-          {ruleTemplates.length > 0 && (
-            <div className="space-y-1">
-              {ruleTemplates.map((tpl) => (
+          {/* Active Priority Queue */}
+          {priorityRules.length > 0 && (
+            <div aria-label="Ranked priority list" className="space-y-1.5">
+              {priorityRules.map((rule, idx) => (
                 <div
-                  key={tpl.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-[11px]"
+                  key={rule.id}
+                  className={`rounded-lg border px-2.5 py-2 text-[11px] flex items-start justify-between gap-2 ${
+                    rule.enabled
+                      ? 'border-indigo-500/35 bg-indigo-950/25 text-slate-100'
+                      : 'border-slate-800 bg-slate-950/50 text-slate-500 opacity-70'
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onApplyTemplate(tpl)}
-                    className="text-left font-medium text-indigo-300 hover:underline truncate"
-                  >
-                    {tpl.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteTemplate(tpl.id)}
-                    aria-label={`Delete template ${tpl.name}`}
-                    className="text-slate-500 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={() => togglePriorityRule(rule.id)}
+                      aria-label={`Enable priority ${idx + 1} for ${rule.courseCode}`}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-indigo-500"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="inline-flex items-center justify-center rounded bg-indigo-500/25 border border-indigo-400/40 px-1.5 py-0.2 text-[10px] font-bold text-indigo-200">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-bold text-slate-100">{rule.courseCode}</span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 leading-snug break-words">
+                        {formatPriorityRuleSummary(rule, coursesByCode)}
+                      </p>
+                    </div>
+                  </label>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => movePriorityRule(idx, -1)}
+                      aria-label={`Move priority ${idx + 1} up`}
+                      title="Higher priority"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === priorityRules.length - 1}
+                      onClick={() => movePriorityRule(idx, 1)}
+                      aria-label={`Move priority ${idx + 1} down`}
+                      title="Lower priority"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removePriorityRule(rule.id)}
+                      aria-label={`Remove priority ${idx + 1}`}
+                      className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="flex gap-1.5">
-            <input
-              type="text"
-              aria-label="New rule template name"
-              value={templateName}
-              onChange={(e) => setTemplateName(e.target.value)}
-              placeholder="Save current rules as..."
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={handleSaveTemplate}
-              aria-label="Save rule template"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <BookmarkPlus className="h-3.5 w-3.5" />
-              Save
-            </button>
-          </div>
+          {/* Add New Priority Form */}
+          {courses.length === 0 ? (
+            <p className="text-[11px] text-slate-500 italic">
+              Import courses first to rank preferred sections and time slots.
+            </p>
+          ) : (
+            <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-2.5">
+              {/* Course Picker */}
+              <div className="space-y-1">
+                <label
+                  htmlFor="priority-course-select"
+                  className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+                >
+                  Course
+                </label>
+                <select
+                  id="priority-course-select"
+                  aria-label="Priority course"
+                  value={prioCourse}
+                  onChange={(e) => {
+                    setPrioCourse(e.target.value);
+                    setPrioBundleId('');
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="">Choose a course...</option>
+                  {orderedPickerCourses.map((c) => (
+                    <option key={c.courseCode} value={c.courseCode}>
+                      {c.courseCode} — {c.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Exact Section vs Time Slot Mode Toggle */}
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setPrioMode('BUNDLE')}
+                  className={`rounded-md py-1 text-[11px] font-semibold transition-colors ${
+                    prioMode === 'BUNDLE'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Specific LEC/LAB
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrioMode('TIME_SLOT')}
+                  className={`rounded-md py-1 text-[11px] font-semibold transition-colors ${
+                    prioMode === 'TIME_SLOT'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Time Window
+                </button>
+              </div>
+
+              {prioMode === 'BUNDLE' ? (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="priority-bundle-select"
+                    className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+                  >
+                    Preferred Section (LEC + LAB)
+                  </label>
+                  <select
+                    id="priority-bundle-select"
+                    aria-label="Preferred section bundle"
+                    disabled={!activePrioCourseObj}
+                    value={prioBundleId}
+                    onChange={(e) => setPrioBundleId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 disabled:opacity-50"
+                  >
+                    <option value="">Select section...</option>
+                    {activePrioCourseObj?.bundles.map((b) => {
+                      const slotSummary = b.slots
+                        .filter((s) => !s.isTba)
+                        .map(
+                          (s) =>
+                            `${s.componentType} ${s.days.join('/')} ${formatMinutes12h(
+                              s.startMinutes,
+                            )}–${formatMinutes12h(s.endMinutes)}`,
+                        )
+                        .join(' + ');
+                      return (
+                        <option key={b.bundleId} value={b.bundleId}>
+                          {b.displaySection}
+                          {b.activity ? ` (${b.activity})` : ''}
+                          {slotSummary ? ` — ${slotSummary}` : ' — TBA'}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {/* Component Scope */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['ALL', 'LEC & LAB'],
+                        ['LEC', 'LEC Only'],
+                        ['LAB', 'LAB Only'],
+                      ] as const
+                    ).map(([scope, label]) => (
+                      <button
+                        key={scope}
+                        type="button"
+                        onClick={() => setPrioScope(scope)}
+                        className={`rounded-md border py-1 text-[10px] font-semibold ${
+                          prioScope === scope
+                            ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
+                            : 'border-slate-700 bg-slate-950 text-slate-400'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Preferred Days (optional) */}
+                  <div className="space-y-1">
+                    <span className="block text-[10px] text-slate-400">
+                      Preferred Days (leave empty for any day)
+                    </span>
+                    <div className="grid grid-cols-6 gap-1">
+                      {DAYS_OF_WEEK.map((day) => {
+                        const active = prioDays.includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() =>
+                              setPrioDays((prev) =>
+                                prev.includes(day)
+                                  ? prev.filter((d) => d !== day)
+                                  : [...prev, day],
+                              )
+                            }
+                            className={`rounded border py-0.5 text-[10px] font-semibold ${
+                              active
+                                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                                : 'border-slate-700 bg-slate-950 text-slate-400'
+                            }`}
+                          >
+                            {DAY_LABELS[day]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Preferred Start/End Time */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      aria-label="Priority start time"
+                      value={prioStart}
+                      onChange={(e) =>
+                        setPrioStart(e.target.value === '' ? '' : Number(e.target.value))
+                      }
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-slate-100"
+                    >
+                      <option value="">Any start</option>
+                      {TIME_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMinutes12h(m)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Priority end time"
+                      value={prioEnd}
+                      onChange={(e) =>
+                        setPrioEnd(e.target.value === '' ? '' : Number(e.target.value))
+                      }
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-slate-100"
+                    >
+                      <option value="">Any end</option>
+                      {TIME_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMinutes12h(m)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={!prioCourse || (prioMode === 'BUNDLE' && !prioBundleId)}
+                onClick={handleAddPriorityRule}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+                Add as Priority #{priorityRules.length + 1}
+              </button>
+            </div>
+          )}
         </AccordionGroup>
 
         {/* 2. Time Bounds & Blocked Days */}
@@ -840,313 +1009,6 @@ export function RuleSidebar({
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
-          </div>
-        </AccordionGroup>
-
-        {/* 5. Advanced, Senior Rules & Soft Weights */}
-        <AccordionGroup
-          title="Advanced & Weights"
-          badge={activeAdvancedCount > 0 ? `${activeAdvancedCount} set` : undefined}
-          isOpen={openAdvanced}
-          onToggle={() => setOpenAdvanced((v) => !v)}
-        >
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <label
-                htmlFor="rule-max-contact"
-                className="block text-[11px] font-medium text-slate-300"
-              >
-                Max Contact Hrs / Day
-              </label>
-              <input
-                id="rule-max-contact"
-                type="number"
-                min={1}
-                max={16}
-                step={0.5}
-                value={rules.maxContactHoursPerDay ?? ''}
-                placeholder="Any"
-                onChange={(e) =>
-                  onUpdateRules((prev) => ({
-                    ...prev,
-                    maxContactHoursPerDay:
-                      e.target.value === '' ? null : Number(e.target.value),
-                  }))
-                }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label
-                htmlFor="rule-max-units-day"
-                className="block text-[11px] font-medium text-slate-300"
-              >
-                Max Acad Units / Day
-              </label>
-              <input
-                id="rule-max-units-day"
-                type="number"
-                min={1}
-                max={24}
-                step={1}
-                value={rules.maxAcademicUnitsPerDay ?? ''}
-                placeholder="Any"
-                onChange={(e) =>
-                  onUpdateRules((prev) => ({
-                    ...prev,
-                    maxAcademicUnitsPerDay:
-                      e.target.value === '' ? null : Number(e.target.value),
-                  }))
-                }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="rule-preferred-instructors"
-                className="block text-[11px] font-medium text-slate-300"
-              >
-                Preferred Instructors (comma-separated)
-              </label>
-              <input
-                id="rule-preferred-instructors"
-                type="text"
-                value={rules.preferredInstructors.join(', ')}
-                onChange={(e) =>
-                  onUpdateRules((prev) => ({
-                    ...prev,
-                    preferredInstructors: parseInstructorList(e.target.value),
-                  }))
-                }
-                placeholder="Prof. Ada Lovelace"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-600"
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="rule-excluded-instructors"
-                className="block text-[11px] font-medium text-slate-300"
-              >
-                Excluded Instructors (comma-separated)
-              </label>
-              <input
-                id="rule-excluded-instructors"
-                type="text"
-                value={rules.excludedInstructors.join(', ')}
-                onChange={(e) =>
-                  onUpdateRules((prev) => ({
-                    ...prev,
-                    excludedInstructors: parseInstructorList(e.target.value),
-                  }))
-                }
-                placeholder="Instructor name"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-600"
-              />
-            </div>
-          </div>
-
-          {/* Course Pair Rules */}
-          <div className="space-y-2">
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Course Pair Rules
-            </span>
-            {rules.coursePairRules.map((pr) => (
-              <div
-                key={pr.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2 py-1 text-[11px]"
-              >
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={pr.enabled}
-                    onChange={() => toggleCoursePairRule(pr.id)}
-                    className="h-3 w-3 rounded border-slate-600 bg-slate-950 text-indigo-500"
-                  />
-                  <span>
-                    {pr.courseA} + {pr.courseB} ({pr.mode})
-                  </span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => removeCoursePairRule(pr.id)}
-                  aria-label={`Remove pair rule ${pr.courseA} ${pr.courseB}`}
-                  className="text-slate-500 hover:text-rose-400"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
-            {courses.length >= 2 && (
-              <div className="grid grid-cols-12 gap-1">
-                <select
-                  aria-label="Pair rule course A"
-                  value={pairCourseA}
-                  onChange={(e) => setPairCourseA(e.target.value)}
-                  className="col-span-4 rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px]"
-                >
-                  <option value="">Course A</option>
-                  {courses.map((c) => (
-                    <option key={c.courseCode} value={c.courseCode}>
-                      {c.courseCode}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Pair rule course B"
-                  value={pairCourseB}
-                  onChange={(e) => setPairCourseB(e.target.value)}
-                  className="col-span-4 rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px]"
-                >
-                  <option value="">Course B</option>
-                  {courses.map((c) => (
-                    <option key={c.courseCode} value={c.courseCode}>
-                      {c.courseCode}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Pair rule mode"
-                  value={pairMode}
-                  onChange={(e) =>
-                    setPairMode(e.target.value as 'NOT_SAME_DAY' | 'PREFER_SAME_DAY')
-                  }
-                  className="col-span-3 rounded-lg border border-slate-700 bg-slate-950 px-1 py-1 text-[10px]"
-                >
-                  <option value="NOT_SAME_DAY">Not Same Day</option>
-                  <option value="PREFER_SAME_DAY">Same Day</option>
-                </select>
-                <button
-                  type="button"
-                  aria-label="Add course pair rule"
-                  onClick={addCoursePairRule}
-                  className="col-span-1 flex items-center justify-center rounded-lg bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700"
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Course Day Affinity Rules */}
-          <div className="space-y-2">
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Course Day Avoidance
-            </span>
-            {rules.courseDayAffinityRules.map((ar) => (
-              <div
-                key={ar.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2 py-1 text-[11px]"
-              >
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ar.enabled}
-                    onChange={() => toggleDayAffinityRule(ar.id)}
-                    className="h-3 w-3 rounded border-slate-600 bg-slate-950 text-indigo-500"
-                  />
-                  <span>
-                    {ar.courseCode} avoid {ar.avoidDays.join(', ')}
-                  </span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => removeDayAffinityRule(ar.id)}
-                  aria-label={`Remove day avoidance for ${ar.courseCode}`}
-                  className="text-slate-500 hover:text-rose-400"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
-            {courses.length >= 1 && (
-              <div className="space-y-1.5">
-                <div className="flex gap-1.5">
-                  <select
-                    aria-label="Affinity course"
-                    value={affinityCourse}
-                    onChange={(e) => setAffinityCourse(e.target.value)}
-                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
-                  >
-                    <option value="">Select course...</option>
-                    {courses.map((c) => (
-                      <option key={c.courseCode} value={c.courseCode}>
-                        {c.courseCode}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={addDayAffinityRule}
-                    className="rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-                  >
-                    Add
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {DAYS_OF_WEEK.map((day) => {
-                    const active = affinityDays.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() =>
-                          setAffinityDays((prev) =>
-                            prev.includes(day)
-                              ? prev.filter((d) => d !== day)
-                              : [...prev, day],
-                          )
-                        }
-                        className={`rounded border px-1.5 py-0.5 text-[10px] ${
-                          active
-                            ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
-                            : 'border-slate-700 bg-slate-950 text-slate-400'
-                        }`}
-                      >
-                        {DAY_LABELS[day]}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Optimization Weights */}
-          <div className="space-y-2">
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Soft Ranking Weights (0–5)
-            </span>
-            {(
-              [
-                ['minimizeGaps', 'Minimize Gaps'],
-                ['compactDays', 'Compact Days (Free Days)'],
-                ['preferMorning', 'Prefer Morning'],
-                ['preferAfternoon', 'Prefer Afternoon'],
-                ['preferLightWeekEdges', 'Light Mon / Sat'],
-                ['preferPreferredInstructors', 'Preferred Instructors'],
-              ] as const
-            ).map(([key, label]) => (
-              <div key={key} className="space-y-0.5">
-                <div className="flex justify-between text-[11px] text-slate-300">
-                  <label htmlFor={`weight-${key}`}>{label}</label>
-                  <span className="font-mono text-indigo-300">{rules.weights[key]}</span>
-                </div>
-                <input
-                  id={`weight-${key}`}
-                  type="range"
-                  min={0}
-                  max={5}
-                  step={1}
-                  value={rules.weights[key]}
-                  onChange={(e) => updateWeight(key, Number(e.target.value))}
-                  className="w-full accent-indigo-500"
-                />
-              </div>
-            ))}
           </div>
         </AccordionGroup>
       </div>
