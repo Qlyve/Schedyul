@@ -1066,4 +1066,95 @@ describe('solver equivalence compression, benchmark, diagnostics, panic-swap & e
     expect(best.similarityToReference).toBeCloseTo(7 / 9, 5);
     expect(best.changedCoursesFromReference).toEqual(['C 1', 'C 9']);
   });
+
+  it('ranks schedules lexicographically by ordered priorityRules (BUNDLE & TIME_SLOT) without hard-blocking conflicts', () => {
+    const { catalog } = loadSampleCatalog();
+    const cs101 = catalog.courses['CS 101'];
+    const phys10 = catalog.courses['PHYS 10'];
+    const pe12 = catalog.courses['PE 12'];
+
+    // Priority #1: CS 101 LAB on Wednesday 10:00 AM - 1:00 PM (matches G-2L)
+    // Priority #2: PE 12 specific bundle 100402 (SWIMMING MALE, same time as AB1 -> promotes equivalence representative!)
+    // Priority #3: PHYS 10 LAB on Thursday afternoon (matches A-2L)
+    const ranked = solveSchedulesCore({
+      courses: [cs101, phys10, pe12],
+      rules: rulesWith({
+        priorityRules: [
+          {
+            id: 'p1',
+            courseCode: 'CS 101',
+            mode: 'TIME_SLOT',
+            componentScope: 'LAB',
+            preferredDays: ['WED'],
+            startMinutes: 600,
+            endMinutes: 780,
+            enabled: true,
+          },
+          {
+            id: 'p2',
+            courseCode: 'PE 12',
+            mode: 'BUNDLE',
+            preferredBundleId: '100402',
+            enabled: true,
+          },
+          {
+            id: 'p3',
+            courseCode: 'PHYS 10',
+            mode: 'TIME_SLOT',
+            componentScope: 'LAB',
+            preferredDays: ['THU'],
+            startMinutes: 780,
+            endMinutes: 960,
+            enabled: true,
+          },
+        ],
+      }),
+      maxResults: 10,
+    });
+
+    expect(ranked.schedules.length).toBeGreaterThan(0);
+    const top = ranked.schedules[0];
+    expect(top.matchedPriorityRanks).toEqual([1, 2, 3]);
+    expect(top.bundles.find((b) => b.courseCode === 'CS 101')?.bundleId).toBe('100102');
+    expect(top.bundles.find((b) => b.courseCode === 'PE 12')?.bundleId).toBe('100402');
+    expect(top.bundles.find((b) => b.courseCode === 'PHYS 10')?.bundleId).toBe('100202');
+
+    // Conflicting Priority #1 vs Priority #2 + #3: Priority #1 must still dominate without returning 0 results
+    const lang10 = catalog.courses['LANG 10'];
+    // CS 101 G-2L (Wed 10 AM - 1 PM) directly conflicts with LANG 10 D (WF 11:30 AM - 1:00 PM)
+    const conflictPriority = solveSchedulesCore({
+      courses: [cs101, lang10, phys10],
+      rules: rulesWith({
+        priorityRules: [
+          {
+            id: 'p1-lang-d',
+            courseCode: 'LANG 10',
+            mode: 'BUNDLE',
+            preferredBundleId: '100301', // D: WF 11:30-1:00
+            enabled: true,
+          },
+          {
+            id: 'p2-cs-g2l',
+            courseCode: 'CS 101',
+            mode: 'BUNDLE',
+            preferredBundleId: '100102', // G-2L: Wed 10-1 (clashes with LANG 10 D!)
+            enabled: true,
+          },
+          {
+            id: 'p3-phys-a1l',
+            courseCode: 'PHYS 10',
+            mode: 'BUNDLE',
+            preferredBundleId: '100201',
+            enabled: true,
+          },
+        ],
+      }),
+      maxResults: 10,
+    });
+
+    expect(conflictPriority.schedules.length).toBeGreaterThan(0);
+    // Priority #1 (LANG 10 D) beats Priority #2 + #3 combined; P3 can still co-occur with P1!
+    expect(conflictPriority.schedules[0].bundles.find((b) => b.courseCode === 'LANG 10')?.bundleId).toBe('100301');
+    expect(conflictPriority.schedules[0].matchedPriorityRanks).toEqual([1, 3]);
+  });
 });
