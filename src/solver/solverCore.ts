@@ -18,6 +18,7 @@ import {
   computeReferenceSimilarity,
   computeScheduleScore,
   computeScheduleWarnings,
+  evaluatePriorityMatches,
 } from './metrics.ts';
 import type { TimedSlot } from './normalize.ts';
 import { normalizeCourseCode, normalizeRules } from './normalize.ts';
@@ -768,6 +769,10 @@ export function solveSchedulesCore(input: SolverInput): SolverOutput {
     const warnings = computeScheduleWarnings(bundles, coursesByCode);
     const { similarityToReference, changedCoursesFromReference } =
       computeReferenceSimilarity(bundles, input.referenceBundles, nCourses);
+    const { matchedRanks } = evaluatePriorityMatches(
+      bundles,
+      input.rules.priorityRules,
+    );
 
     const schedule: GeneratedSchedule = {
       id: `sched-${cand.tieKey}`,
@@ -777,6 +782,10 @@ export function solveSchedulesCore(input: SolverInput): SolverOutput {
       metrics: cand.metrics,
       warnings,
     };
+
+    if (matchedRanks.length > 0) {
+      schedule.matchedPriorityRanks = matchedRanks;
+    }
 
     if (similarityToReference !== undefined) {
       schedule.similarityToReference = similarityToReference;
