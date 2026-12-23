@@ -1,0 +1,25 @@
+{
+  "portal_url": "https://your-portal.example/",
+  "api_base_url": "https://api.your-portal.example/api",
+  "classes_endpoint": "https://api.your-portal.example/api/students/classes",
+  "query_param": "course_code_like",
+  "extra_params": {
+    "term_id": "1262",
+    "status": "Active",
+    "by_term_type": "true",
+    "items": "50",
+    "section_like": "--"
+  },
+  "courses": [
+    "CS 101",
+    "PHYS 10",
+    "LANG 10",
+    "PE 12"
+  ],
+  "exact_course_match": true,
+  "delay_seconds": 0.8,
+  "max_pages_per_course": 30,
+  "login_timeout_seconds": 120,
+  "session_dir": ".browser_session",
+  "output_file": "data/private/compiled_courses.json"
+}
