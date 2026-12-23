@@ -1,6 +1,11 @@
 import { ALL_DAYS_MASK, DAY_BIT } from '../types/index.ts';
-import type { DayOfWeek, EnrollableBundle, MeetingSlot } from '../types/index.ts';
-import type { RuleSet } from '../types/index.ts';
+import type {
+  DayOfWeek,
+  EnrollableBundle,
+  MeetingSlot,
+  RuleSet,
+  SlotPriorityRule,
+} from '../types/index.ts';
 
 export interface TimedSlot extends MeetingSlot {
   startMinutes: number;
@@ -24,6 +29,7 @@ export interface NormalizedRules {
   courseDayAffinityAvoidMask: Map<string, number>;
   notSameDayMap: Map<string, Set<string>>;
   preferSameDayPairs: Array<[string, string]>;
+  enabledPriorityRules: SlotPriorityRule[];
   rules: RuleSet;
 }
 
@@ -169,6 +175,8 @@ export function normalizeRules(rules: RuleSet): NormalizedRules {
     }
   }
 
+  const enabledPriorityRules = (rules.priorityRules ?? []).filter((r) => r.enabled);
+
   return {
     lockedBundles,
     excludedBundleIds,
@@ -180,6 +188,7 @@ export function normalizeRules(rules: RuleSet): NormalizedRules {
     courseDayAffinityAvoidMask,
     notSameDayMap,
     preferSameDayPairs,
+    enabledPriorityRules,
     rules,
   };
 }
