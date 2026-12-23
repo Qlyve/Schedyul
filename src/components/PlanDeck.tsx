@@ -439,6 +439,12 @@ export function PlanDeck({
                       Gaps: {formatDurationMinutes(cand.metrics.totalGapMinutes)} · Labs/d:{' '}
                       {cand.metrics.maxDailyLabs}
                     </div>
+                    {cand.matchedPriorityRanks && cand.matchedPriorityRanks.length > 0 && (
+                      <div className="mt-1 text-[10px] font-semibold text-emerald-300">
+                        Priorities:{' '}
+                        {cand.matchedPriorityRanks.map((r) => `#${r}`).join(', ')}
+                      </div>
+                    )}
                     {cand.similarityToReference !== undefined && (
                       <div className="mt-1 text-[10px] font-semibold text-indigo-300">
                         {formatSimilarityPct(cand.similarityToReference)} match to Plan A
