@@ -1,13 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Check,
   ChevronRight,
   Info,
   Lock,
   PanelLeftClose,
+  Plus,
   Search,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import type { Course, RuleSet } from '../types/index.ts';
 
@@ -58,21 +59,38 @@ export function CourseSelector({
     return { academicUnits: acad, nonAcademicUnits: nonAcad };
   }, [courses, selectedSet]);
 
-  const subjects = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of courses) {
-      const subj = c.subject || c.courseCode.split(' ')[0];
-      if (subj) set.add(subj.toUpperCase());
+  // Scope courses to the active tab first so department chips reflect ONLY basket subjects when in "My Basket"
+  const tabScopedCourses = useMemo(() => {
+    if (viewFilter === 'SELECTED') {
+      return courses.filter((c) => selectedSet.has(c.courseCode));
     }
-    return Array.from(set).sort();
-  }, [courses]);
+    return courses;
+  }, [courses, viewFilter, selectedSet]);
+
+  const subjectCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of tabScopedCourses) {
+      const subj = (c.subject || c.courseCode.split(' ')[0] || '').toUpperCase();
+      if (subj) {
+        counts.set(subj, (counts.get(subj) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [tabScopedCourses]);
+
+  // Reset subject filter cleanly if switching to My Basket drops that subject
+  useEffect(() => {
+    if (
+      subjectFilter !== 'ALL' &&
+      !subjectCounts.some(([subj]) => subj === subjectFilter)
+    ) {
+      setSubjectFilter('ALL');
+    }
+  }, [subjectFilter, subjectCounts]);
 
   const filteredCourses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return courses.filter((c) => {
-      if (viewFilter === 'SELECTED' && !selectedSet.has(c.courseCode)) {
-        return false;
-      }
+    return tabScopedCourses.filter((c) => {
       if (subjectFilter !== 'ALL') {
         const subj = (c.subject || c.courseCode.split(' ')[0] || '').toUpperCase();
         if (subj !== subjectFilter) return false;
@@ -84,9 +102,9 @@ export function CourseSelector({
         c.activities.some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [courses, viewFilter, selectedSet, subjectFilter, searchQuery]);
+  }, [tabScopedCourses, subjectFilter, searchQuery]);
 
-  // Split selected courses cleanly to the top when viewing ALL without a search query
+  // Split selected courses cleanly to the top when viewing ALL
   const { selectedList, catalogList } = useMemo(() => {
     if (viewFilter === 'SELECTED') {
       return { selectedList: filteredCourses, catalogList: [] as Course[] };
@@ -123,100 +141,119 @@ export function CourseSelector({
               : 'border-slate-800/90 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-950/80'
         }`}
       >
-        <div className="flex items-start gap-2.5 p-2.5">
-          {/* Course Select Checkbox Button */}
-          <button
-            type="button"
-            onClick={() => onToggleCourse(course.courseCode)}
-            aria-pressed={isSelected}
-            aria-label={`Select ${course.courseCode}`}
-            className="flex flex-1 items-start gap-2.5 text-left min-w-0"
-          >
-            <span
-              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                isSelected
-                  ? 'border-indigo-400 bg-indigo-500 text-white'
-                  : 'border-slate-600 bg-slate-900 group-hover:border-slate-500'
-              }`}
+        <div className="flex items-start gap-2 p-2.5">
+          {/* Explicit Add button for unselected catalog courses */}
+          {!isSelected && (
+            <button
+              type="button"
+              onClick={() => onToggleCourse(course.courseCode)}
+              aria-pressed={false}
+              aria-label={`Select ${course.courseCode}`}
+              title={`Add ${course.courseCode} to basket`}
+              className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-slate-600 bg-slate-900 text-slate-300 hover:border-indigo-400 hover:bg-indigo-600 hover:text-white transition-colors"
             >
-              {isSelected && <Check className="h-3 w-3" />}
-            </span>
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
 
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-100">
-                  {course.courseCode}
-                </span>
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                    course.isAcademic
-                      ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
-                      : 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
-                  }`}
-                >
-                  {course.isAcademic ? 'Acad' : 'Non-Acad'}
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  {course.units}u · {course.bundles.length} sec
-                </span>
-              </div>
-
-              <p className="truncate text-[11px] text-slate-300">
-                {course.title || 'Untitled Course'}
-              </p>
-
-              {/* Non-blocking Prerequisite Chip */}
-              {course.prerequisites.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 border border-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-300">
-                    <Info className="h-2.5 w-2.5 shrink-0" />
-                    Prereq: {course.prerequisites.join(', ')}
-                  </span>
-                </div>
-              )}
-
-              {/* Active Section Overrides Summary */}
-              {(lockedBundle || allowedActs.length > 0 || excludedCount > 0) && (
-                <div className="flex flex-wrap gap-1 pt-0.5 text-[10px]">
-                  {lockedBundle && (
-                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-amber-200">
-                      <Lock className="h-2.5 w-2.5" />
-                      {lockedBundle.displaySection}
-                    </span>
-                  )}
-                  {allowedActs.length > 0 && (
-                    <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-emerald-200">
-                      {allowedActs.length === 1
-                        ? allowedActs[0]
-                        : `${allowedActs.length} activities`}
-                    </span>
-                  )}
-                  {excludedCount > 0 && (
-                    <span className="rounded bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 text-rose-200">
-                      {excludedCount} excluded
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* Dedicated Section Inspector Drawer Trigger (Always Easy to Reach!) */}
+          {/* Clicking a Basket course body ALWAYS opens Sections (never removes it!) */}
           <button
             type="button"
             onClick={() => onInspectCourse(course.courseCode)}
-            aria-label={`Configure ${course.courseCode} sections and activities`}
-            title="Inspect & pick sections in wide drawer"
-            className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-              isInspecting
-                ? 'border-indigo-400 bg-indigo-500 text-white'
-                : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-indigo-500/60 hover:bg-slate-800 hover:text-indigo-200'
-            }`}
+            aria-label={`Open ${course.courseCode} details`}
+            title={
+              isSelected
+                ? `Click to inspect ${course.courseCode} sections (won't remove from basket)`
+                : `Inspect ${course.courseCode} sections`
+            }
+            className="flex-1 min-w-0 text-left space-y-1"
           >
-            <SlidersHorizontal className="h-3 w-3" />
-            <span className="hidden sm:inline">Sections</span>
-            <ChevronRight className="h-3 w-3" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-100">
+                {course.courseCode}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                  course.isAcademic
+                    ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
+                    : 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
+                }`}
+              >
+                {course.isAcademic ? 'Acad' : 'Non-Acad'}
+              </span>
+              <span className="text-[11px] text-slate-400">
+                {course.units}u · {course.bundles.length} sec
+              </span>
+            </div>
+
+            <p className="truncate text-[11px] text-slate-300">
+              {course.title || 'Untitled Course'}
+            </p>
+
+            {/* Non-blocking Prerequisite Chip */}
+            {course.prerequisites.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 border border-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-300">
+                  <Info className="h-2.5 w-2.5 shrink-0" />
+                  Prereq: {course.prerequisites.join(', ')}
+                </span>
+              </div>
+            )}
+
+            {/* Active Section Overrides Summary */}
+            {(lockedBundle || allowedActs.length > 0 || excludedCount > 0) && (
+              <div className="flex flex-wrap gap-1 pt-0.5 text-[10px]">
+                {lockedBundle && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-amber-200">
+                    <Lock className="h-2.5 w-2.5" />
+                    {lockedBundle.displaySection}
+                  </span>
+                )}
+                {allowedActs.length > 0 && (
+                  <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-emerald-200">
+                    {allowedActs.length === 1
+                      ? allowedActs[0]
+                      : `${allowedActs.length} activities`}
+                  </span>
+                )}
+                {excludedCount > 0 && (
+                  <span className="rounded bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 text-rose-200">
+                    {excludedCount} excluded
+                  </span>
+                )}
+              </div>
+            )}
           </button>
+
+          {/* Right Controls: Sections Drawer + Dedicated Remove (for basket items) */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onInspectCourse(course.courseCode)}
+              aria-label={`Configure ${course.courseCode} sections and activities`}
+              title="Inspect & pick sections"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                isInspecting
+                  ? 'border-indigo-400 bg-indigo-500 text-white'
+                  : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-indigo-500/60 hover:bg-slate-800 hover:text-indigo-200'
+              }`}
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <ChevronRight className="h-3 w-3" />
+            </button>
+
+            {isSelected && (
+              <button
+                type="button"
+                onClick={() => onToggleCourse(course.courseCode)}
+                aria-label={`Remove ${course.courseCode} from basket`}
+                title={`Remove ${course.courseCode} from basket`}
+                className="rounded-lg border border-transparent p-1 text-slate-500 hover:border-rose-500/40 hover:bg-rose-950/40 hover:text-rose-300 transition-colors"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -264,7 +301,7 @@ export function CourseSelector({
           </div>
         </div>
 
-        {/* All vs Selected Segmented Tabs */}
+        {/* All vs My Basket Segmented Tabs */}
         {courses.length > 0 && (
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800/80">
             <button
@@ -305,8 +342,8 @@ export function CourseSelector({
           />
         </div>
 
-        {/* Department / Subject Filter Chips (Huge Help for 40+ Courses) */}
-        {subjects.length >= 2 && (
+        {/* Subject / Department Filter Chips (Scoped strictly to Basket when in My Basket!) */}
+        {subjectCounts.length >= 2 && (
           <div
             aria-label="Filter by subject"
             className="flex gap-1 overflow-x-auto pb-0.5"
@@ -320,9 +357,9 @@ export function CourseSelector({
                   : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
               }`}
             >
-              All Depts
+              All ({tabScopedCourses.length})
             </button>
-            {subjects.map((subj) => (
+            {subjectCounts.map(([subj, count]) => (
               <button
                 key={subj}
                 type="button"
@@ -335,7 +372,7 @@ export function CourseSelector({
                     : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {subj}
+                {subj} ({count})
               </button>
             ))}
           </div>
@@ -346,12 +383,14 @@ export function CourseSelector({
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         {courses.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
-            No courses imported yet. Import JSON or load the synthetic sample catalog to
+            No courses imported yet. Drop a JSON catalog file or load the sample catalog to
             begin.
           </p>
         ) : filteredCourses.length === 0 ? (
           <p className="py-6 text-center text-xs text-slate-500">
-            No courses match your current search or department filter.
+            {viewFilter === 'SELECTED' && selectedCourseCodes.length === 0
+              ? 'Your basket is empty. Switch to All Catalog and click + to add courses.'
+              : 'No courses match your current search or subject filter.'}
           </p>
         ) : (
           <>
@@ -360,10 +399,10 @@ export function CourseSelector({
                 {viewFilter === 'ALL' && (
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-                      Selected Basket ({selectedList.length})
+                      In Basket ({selectedList.length})
                     </span>
                     <span className="text-[10px] text-slate-500">
-                      Click &ldquo;Sections&rdquo; to pick/pin
+                      Click course to view sections
                     </span>
                   </div>
                 )}
@@ -376,7 +415,7 @@ export function CourseSelector({
                 {selectedList.length > 0 && (
                   <div className="px-1 pt-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Other Catalog Courses ({catalogList.length})
+                      Available Catalog ({catalogList.length})
                     </span>
                   </div>
                 )}
