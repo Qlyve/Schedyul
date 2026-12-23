@@ -47,11 +47,19 @@ export function compareBundlePriority(
   b: EnrollableBundle,
   referenceBundleId: string | undefined,
   preferredInstructors: ReadonlySet<string>,
+  priorityBundleRankMap?: ReadonlyMap<string, number>,
 ): number {
   // 1. Matches referenceBundles
   const aRef = referenceBundleId !== undefined && a.bundleId === referenceBundleId ? 1 : 0;
   const bRef = referenceBundleId !== undefined && b.bundleId === referenceBundleId ? 1 : 0;
   if (aRef !== bRef) return bRef - aRef;
+
+  // 1b. Matches highest-ranked explicit BUNDLE priority preference
+  if (priorityBundleRankMap && priorityBundleRankMap.size > 0) {
+    const aRank = priorityBundleRankMap.get(a.bundleId) ?? Number.MAX_SAFE_INTEGER;
+    const bRank = priorityBundleRankMap.get(b.bundleId) ?? Number.MAX_SAFE_INTEGER;
+    if (aRank !== bRank) return aRank - bRank;
+  }
 
   // 2. Non-full (!isFull)
   const aNotFull = !a.isFull ? 1 : 0;
@@ -102,11 +110,32 @@ export function buildEquivalenceClasses(
   }
 
   const academicLabsOnly = normRules.rules.academicLabsOnly;
+  const normCourseCode = normalizeCourseCode(course.courseCode);
+  const priorityBundleRankMap = new Map<string, number>();
+  const rawPriorityRules = normRules.rules.priorityRules ?? [];
+  rawPriorityRules.forEach((rule, idx) => {
+    if (
+      rule.enabled &&
+      rule.mode === 'BUNDLE' &&
+      rule.preferredBundleId &&
+      normalizeCourseCode(rule.courseCode) === normCourseCode &&
+      !priorityBundleRankMap.has(rule.preferredBundleId)
+    ) {
+      priorityBundleRankMap.set(rule.preferredBundleId, idx);
+    }
+  });
+
   const classes: EquivalenceClass[] = [];
 
   for (const [timeSignature, group] of groups.entries()) {
     const sorted = [...group].sort((a, b) =>
-      compareBundlePriority(a, b, referenceBundleId, normRules.preferredInstructors),
+      compareBundlePriority(
+        a,
+        b,
+        referenceBundleId,
+        normRules.preferredInstructors,
+        priorityBundleRankMap,
+      ),
     );
     const representative = sorted[0];
     const alternatives = sorted.slice(1);
@@ -175,6 +204,7 @@ export function buildEquivalenceClasses(
       b.representative,
       referenceBundleId,
       normRules.preferredInstructors,
+      priorityBundleRankMap,
     );
   });
 
