@@ -298,6 +298,11 @@ export function matchesPriorityRule(
   return true;
 }
 
+const EMPTY_PRIORITY_MATCH: { matchedRanks: number[]; bonusScore: number } = {
+  matchedRanks: [],
+  bonusScore: 0,
+};
+
 /**
  * Evaluates ordered enabled priorityRules against a schedule's bundles.
  * Returns 1-based matched priority ranks and a strictly hierarchical lexicographic bonus
@@ -306,10 +311,16 @@ export function matchesPriorityRule(
 export function evaluatePriorityMatches(
   bundles: readonly EnrollableBundle[],
   priorityRules: readonly SlotPriorityRule[] | undefined,
+  alreadyFilteredEnabled = false,
 ): { matchedRanks: number[]; bonusScore: number } {
-  const enabledRules = (priorityRules ?? []).filter((r) => r.enabled);
+  if (!priorityRules || priorityRules.length === 0) {
+    return EMPTY_PRIORITY_MATCH;
+  }
+  const enabledRules = alreadyFilteredEnabled
+    ? priorityRules
+    : priorityRules.filter((r) => r.enabled);
   if (enabledRules.length === 0) {
-    return { matchedRanks: [], bonusScore: 0 };
+    return EMPTY_PRIORITY_MATCH;
   }
 
   const bundleByNormCode = new Map<string, EnrollableBundle>();
@@ -349,11 +360,14 @@ export function computeScheduleScore(
   let score = 0;
 
   // 0. Hierarchical Ranked Course / Time-Slot Priorities (Rank #1 dominates lower ranks)
-  const { bonusScore: priorityBonus } = evaluatePriorityMatches(
-    bundles,
-    normRules.rules.priorityRules,
-  );
-  score += priorityBonus;
+  if (normRules.enabledPriorityRules.length > 0) {
+    const { bonusScore: priorityBonus } = evaluatePriorityMatches(
+      bundles,
+      normRules.enabledPriorityRules,
+      true,
+    );
+    score += priorityBonus;
+  }
 
   // 1. Minimize gaps
   if (weights.minimizeGaps !== 0) {
