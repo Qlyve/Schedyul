@@ -335,4 +335,64 @@ describe('Schedyul App UI integration', () => {
     expect(screen.getByRole('button', { name: /PNG/i })).toBeTruthy();
     expect(screen.getAllByText(/Priorities: #1, #2/i).length).toBeGreaterThan(0);
   });
+
+  it('keeps basket courses selected when clicked, scopes My Basket subject chips, and filters LAB/day/time across basket in Browse Basket Sections', async () => {
+    renderTestApp();
+
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Data BYOD (Local Only)')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Load Sample Catalog/i }));
+
+    // Clicking a basket course body opens its Section Inspector Drawer and does NOT remove it from basket
+    const acadTotal = screen.getByLabelText('Academic units total');
+    expect(acadTotal.textContent).toContain('Acad: 10u');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open CS 101 details' }));
+    expect(
+      screen.getByRole('dialog', { name: 'Section Inspector for CS 101' }),
+    ).toBeTruthy();
+    expect(acadTotal.textContent).toContain('Acad: 10u'); // Still in basket!
+    fireEvent.click(screen.getByRole('button', { name: 'Close section inspector' }));
+
+    // Switch to "My Basket (4)": subject chips should ONLY include basket subjects (CS, LANG, PE, PHYS — not HIST or STAT)
+    const courseSidebar = screen.getByRole('region', { name: 'Course Selector' });
+    fireEvent.click(within(courseSidebar).getByRole('button', { name: /My Basket \(4\)/i }));
+    const subjectBar = within(courseSidebar).getByLabelText('Filter by subject');
+    expect(within(subjectBar).getByText('CS (1)')).toBeTruthy();
+    expect(within(subjectBar).getByText('PE (1)')).toBeTruthy();
+    expect(within(subjectBar).queryByText(/HIST/i)).toBeNull();
+    expect(within(subjectBar).queryByText(/STAT/i)).toBeNull();
+
+    // Open "Browse Basket Sections" explorer tab
+    fireEvent.click(screen.getByRole('button', { name: /Browse Basket Sections/i }));
+    const explorer = screen.getByRole('region', { name: 'Basket Section Explorer' });
+
+    // Basket subjects checkboxes only show subjects in basket
+    expect(within(explorer).getByLabelText('Filter subject CS')).toBeTruthy();
+    expect(within(explorer).getByLabelText('Filter subject PHYS')).toBeTruthy();
+    expect(within(explorer).queryByLabelText('Filter subject HIST')).toBeNull();
+
+    // Filter to LAB Only + TUE + 1:00-4:00 PM -> should isolate PHYS 10 A-1L (Tue 1-4 PM)
+    fireEvent.click(within(explorer).getByRole('button', { name: 'LAB Only' }));
+    fireEvent.click(within(explorer).getByLabelText('Explorer day TUE'));
+    fireEvent.click(within(explorer).getByRole('button', { name: '1:00–4:00 PM' }));
+
+    expect(within(explorer).getByText('PHYS 10 A-1L')).toBeTruthy();
+    expect(within(explorer).queryByText('CS 101 G-1L')).toBeNull(); // Tue 7-10 AM, outside 1-4 PM
+    expect(within(explorer).queryByText('PE 12 AB1')).toBeNull(); // Mon 7-9 AM
+
+    // Clicking "+ Priority" adds it straight to the Priority Order queue in RuleSidebar
+    fireEvent.click(within(explorer).getByRole('button', { name: /\+ Priority/i }));
+    const priorityList = screen.getByLabelText('Ranked priority list');
+    expect(within(priorityList).getByText('PHYS 10')).toBeTruthy();
+    expect(within(priorityList).getByText('#1')).toBeTruthy();
+
+    // Dedicated Remove button actually removes CS 101 from basket
+    fireEvent.click(
+      within(courseSidebar).getByRole('button', { name: 'Remove CS 101 from basket' }),
+    );
+    expect(acadTotal.textContent).toContain('Acad: 7u');
+  });
 });
