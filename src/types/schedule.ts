@@ -42,6 +42,8 @@ export interface GeneratedSchedule {
   similarityToReference?: number;
   /** Course codes whose bundleId differs from the reference plan. */
   changedCoursesFromReference?: string[];
+  /** 1-based ranks of enabled priorityRules satisfied by this schedule (e.g., [1, 2]). */
+  matchedPriorityRanks?: number[];
   metrics: ScheduleMetrics;
   warnings: ScheduleWarning[];
 }
